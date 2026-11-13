@@ -137,6 +137,17 @@ async fn wait_shutdown(shutdown: &mut watch::Receiver<bool>) {
 
 /// 读取初始配置，返回字节与（可重载时的）来源。
 async fn load_initial(config: &Config) -> Result<(Vec<u8>, Option<Source>)> {
+    if config.managed {
+        // 托管模式：空配置（MATCH,DIRECT），等待 GUI apply_profile 注入。
+        let empty = serde_json::json!({
+            "proxies": [],
+            "proxy-groups": [],
+            "rules": ["MATCH,DIRECT"]
+        });
+        let bytes = serde_json::to_vec(&empty).context("serialize managed empty profile")?;
+        let managed_path = crate::logging::default_dir().join("managed-profile.json");
+        return Ok((bytes, Some(Source::File(managed_path))));
+    }
     if let Some(url) = &config.profile_url {
         let source = Source::Url(url.clone());
         let bytes = reload::fetch(&source)

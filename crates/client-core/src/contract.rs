@@ -17,6 +17,7 @@ pub const METHOD_SELECT_NODE: &str = "select_node";
 pub const METHOD_LOG_TAIL: &str = "log_tail";
 pub const METHOD_DIAGNOSTICS: &str = "diagnostics";
 pub const METHOD_GET_RULES: &str = "get_rules";
+pub const METHOD_APPLY_PROFILE: &str = "apply_profile";
 
 /// 本轮已实现并可实机验证的方法。
 pub const IMPLEMENTED_METHODS: &[&str] = &[
@@ -30,6 +31,7 @@ pub const IMPLEMENTED_METHODS: &[&str] = &[
     METHOD_LOG_TAIL,
     METHOD_DIAGNOSTICS,
     METHOD_GET_RULES,
+    METHOD_APPLY_PROFILE,
 ];
 
 /// 契约已定义、尚未实现的方法（当前为空）。
@@ -298,7 +300,7 @@ mod tests {
         for method in PLANNED_METHODS {
             assert!(!IMPLEMENTED_METHODS.contains(method));
         }
-        assert_eq!(IMPLEMENTED_METHODS.len(), 10);
+        assert_eq!(IMPLEMENTED_METHODS.len(), 11);
     }
 
     #[test]

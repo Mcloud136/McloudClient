@@ -18,13 +18,14 @@ use crate::{
     contract::{
         DEFAULT_LOG_TAIL_LINES, ERR_FORBIDDEN_TARGET, ERR_INVALID_PARAMS, ERR_UNKNOWN_GROUP,
         ERR_UNKNOWN_METHOD, ERR_UNKNOWN_NODE, LogTailParams, LogTailResult, MAX_LOG_TAIL_LINES,
-        MAX_PROBE_TIMEOUT_MS, METHOD_DIAGNOSTICS, METHOD_GET_RULES, METHOD_LOG_TAIL,
-        METHOD_METRICS, METHOD_NODE_PROBE, METHOD_NODES, METHOD_PROBE_NODES, METHOD_RELOAD,
-        METHOD_SELECT_NODE, METHOD_STATUS, NodeProbeOutcome, NodeProbeParams, NodeProbeResult,
-        ProbeNodesParams, ProbeNodesResult, RulesView, SelectNodeParams, SelectNodeResult,
-        is_loopback_target,
+        MAX_PROBE_TIMEOUT_MS, METHOD_APPLY_PROFILE, METHOD_DIAGNOSTICS, METHOD_GET_RULES,
+        METHOD_LOG_TAIL, METHOD_METRICS, METHOD_NODE_PROBE, METHOD_NODES, METHOD_PROBE_NODES,
+        METHOD_RELOAD, METHOD_SELECT_NODE, METHOD_STATUS, NodeProbeOutcome, NodeProbeParams,
+        NodeProbeResult, ProbeNodesParams, ProbeNodesResult, RulesView, SelectNodeParams,
+        SelectNodeResult, is_loopback_target,
     },
 };
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use futures::future::join_all;
 use serde_json::{Value, json};
@@ -48,13 +49,15 @@ pub struct KernelEnv {
 
 pub struct KernelHandler {
     context: Arc<AppContext>,
-    source: reload::Source,
+    source: ArcSwap<reload::Source>,
     geo: Arc<GeoData>,
     env: KernelEnv,
     version: AtomicU64,
     started: Instant,
     /// 最近一次 `probe_nodes` 的结果，按节点名索引；不写健康表，避免污染 `url-test`。
     probe_cache: Mutex<HashMap<String, NodeProbeOutcome>>,
+    /// apply_profile 写入的托管文件路径。
+    managed_path: PathBuf,
 }
 
 impl KernelHandler {
@@ -65,19 +68,22 @@ impl KernelHandler {
         geo: Arc<GeoData>,
         env: KernelEnv,
     ) -> Self {
+        let managed_path = crate::logging::default_dir().join("managed-profile.json");
         Self {
             context,
-            source,
+            source: ArcSwap::from_pointee(source),
             geo,
             env,
             version: AtomicU64::new(0),
             started: Instant::now(),
             probe_cache: Mutex::new(HashMap::new()),
+            managed_path,
         }
     }
 
     async fn reload(&self) -> Result<Value, IpcError> {
-        let bytes = reload::fetch(&self.source)
+        let source = self.source.load();
+        let bytes = reload::fetch(&source)
             .await
             .map_err(|error| IpcError::Remote {
                 code: "fetch_failed".to_owned(),
@@ -95,6 +101,37 @@ impl KernelHandler {
         Ok(json!({ "version": version, "rules": rules }))
     }
 
+    async fn apply_profile(&self, params: Value) -> Result<Value, IpcError> {
+        let profile_value = params.get("profile").ok_or_else(|| IpcError::Remote {
+            code: ERR_INVALID_PARAMS.to_owned(),
+            message: "missing 'profile' field".to_owned(),
+        })?;
+        let bytes = serde_json::to_vec(profile_value).map_err(|error| IpcError::Remote {
+            code: ERR_INVALID_PARAMS.to_owned(),
+            message: format!("serialize profile: {error}"),
+        })?;
+        let router = reload::build_router(&bytes, Arc::clone(&self.geo)).map_err(|error| {
+            IpcError::Remote {
+                code: "validate_failed".to_owned(),
+                message: error.to_string(),
+            }
+        })?;
+        let rules = router.rule_count();
+        // 先写托管文件，再替换路由器，最后更新 source。
+        if let Some(parent) = self.managed_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&self.managed_path, &bytes).map_err(|error| IpcError::Remote {
+            code: "write_failed".to_owned(),
+            message: format!("write managed profile: {error}"),
+        })?;
+        self.context.replace_router(router);
+        self.source
+            .store(Arc::new(reload::Source::File(self.managed_path.clone())));
+        let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(json!({ "version": version, "rules": rules }))
+    }
+
     fn status_body(&self, detail: bool) -> Value {
         let mut body = json!({
             "rules": self.context.router().rule_count(),
@@ -103,7 +140,7 @@ impl KernelHandler {
         });
         if detail {
             body["fakeip_entries"] = json!(self.context.fakeip.len());
-            body["source"] = json!(match &self.source {
+            body["source"] = json!(match &**self.source.load() {
                 reload::Source::File(path) => format!("file:{}", path.display()),
                 reload::Source::Url(_) => "url".to_owned(),
             });
@@ -123,7 +160,7 @@ impl KernelHandler {
             "connections_active": active,
             "bytes_up": up,
             "bytes_down": down,
-            "source_kind": match &self.source {
+            "source_kind": match &**self.source.load() {
                 reload::Source::File(_) => "file",
                 reload::Source::Url(_) => "url",
             },
@@ -461,6 +498,7 @@ impl Handler for KernelHandler {
             METHOD_LOG_TAIL => self.log_tail(params),
             METHOD_DIAGNOSTICS => Ok(self.diagnostics()),
             METHOD_GET_RULES => self.get_rules(),
+            METHOD_APPLY_PROFILE => self.apply_profile(params).await,
             other => Err(IpcError::Remote {
                 code: ERR_UNKNOWN_METHOD.to_owned(),
                 message: format!("unknown method: {other}"),

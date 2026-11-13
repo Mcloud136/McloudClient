@@ -27,11 +27,11 @@ pub struct Config {
     pub profile: Option<String>,
 
     /// 单节点模式：节点入口 `host:port`。
-    #[arg(long, required_unless_present_any = ["profile", "profile_url"])]
+    #[arg(long, required_unless_present_any = ["profile", "profile_url", "managed"])]
     pub server: Option<String>,
 
     /// VLESS 用户 UUID。
-    #[arg(long, required_unless_present_any = ["profile", "profile_url"])]
+    #[arg(long, required_unless_present_any = ["profile", "profile_url", "managed"])]
     pub uuid: Option<String>,
 
     /// 加密串，如 `mlkem768x25519plus.native.1rtt.<public>`；缺省为明文。
@@ -85,6 +85,10 @@ pub struct Config {
     /// 以 Windows 服务方式运行（由服务控制管理器启动）。
     #[arg(long, default_value_t = false)]
     pub service: bool,
+
+    /// 托管模式：初始空配置（MATCH,DIRECT），等待 GUI 通过 apply_profile 注入。
+    #[arg(long, default_value_t = false)]
+    pub managed: bool,
 }
 
 impl Config {
@@ -183,6 +187,7 @@ mod tests {
             ipc_pipe: None,
             log_dir: None,
             service: false,
+            managed: false,
         }
     }
 
