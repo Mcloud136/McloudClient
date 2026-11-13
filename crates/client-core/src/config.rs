@@ -117,6 +117,7 @@ impl Config {
                 path: self.path.clone(),
                 headers: HashMap::from([("Host".to_owned(), ws_host)]),
             }),
+            ech_opts: None,
             skip_cert_verify: self.insecure,
         };
         Ok(Profile {

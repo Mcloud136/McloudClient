@@ -8,6 +8,7 @@ pub mod config;
 pub mod context;
 pub mod contract;
 pub mod dns;
+pub mod ech;
 pub mod error;
 pub mod fetch;
 pub mod geo;

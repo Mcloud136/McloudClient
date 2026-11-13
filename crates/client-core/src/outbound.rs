@@ -91,12 +91,62 @@ async fn connect_vless(
             .await
             .context("tcp connect to preferred server")?;
         tcp.set_nodelay(true).context("set nodelay")?;
-        let connector = if proxy.tls && proxy.skip_cert_verify {
-            let tls = ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoVerify))
-                .with_no_client_auth();
-            Some(Connector::Rustls(Arc::new(tls)))
+        let connector = if proxy.tls {
+            let ech_enabled = proxy.ech_opts.as_ref().is_some_and(|e| e.enable);
+            if ech_enabled {
+                let query_name = proxy
+                    .ech_opts
+                    .as_ref()
+                    .and_then(|e| e.query_server_name.as_deref())
+                    .unwrap_or(sni_host);
+                let tls = match crate::ech::get_ech_config(query_name).await {
+                    Some(ech_config) => {
+                        let provider = rustls::crypto::aws_lc_rs::default_provider();
+                        let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+                            .with_ech(ech_config.into())
+                            .context("build ECH TLS config")?;
+                        if proxy.skip_cert_verify {
+                            builder
+                                .dangerous()
+                                .with_custom_certificate_verifier(Arc::new(NoVerify))
+                                .with_no_client_auth()
+                        } else {
+                            let mut roots = rustls::RootCertStore::empty();
+                            roots.add_parsable_certificates(
+                                rustls_native_certs::load_native_certs().certs,
+                            );
+                            builder.with_root_certificates(roots).with_no_client_auth()
+                        }
+                    }
+                    None => {
+                        // ECH 查询失败，降级为普通 TLS
+                        if proxy.skip_cert_verify {
+                            ClientConfig::builder()
+                                .dangerous()
+                                .with_custom_certificate_verifier(Arc::new(NoVerify))
+                                .with_no_client_auth()
+                        } else {
+                            let mut roots = rustls::RootCertStore::empty();
+                            roots.add_parsable_certificates(
+                                rustls_native_certs::load_native_certs().certs,
+                            );
+                            ClientConfig::builder()
+                                .with_root_certificates(roots)
+                                .with_no_client_auth()
+                        }
+                    }
+                };
+                Some(Connector::Rustls(Arc::new(tls)))
+            } else if proxy.skip_cert_verify {
+                let tls = ClientConfig::builder()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(NoVerify))
+                    .with_no_client_auth();
+                Some(Connector::Rustls(Arc::new(tls)))
+            } else {
+                // 默认：tungstenite 内部用系统根证书
+                None
+            }
         } else {
             None
         };

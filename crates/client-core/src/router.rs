@@ -525,6 +525,7 @@ mod tests {
                 path: "/cdn-api".to_owned(),
                 headers: HashMap::new(),
             }),
+            ech_opts: None,
             skip_cert_verify: false,
         }
     }

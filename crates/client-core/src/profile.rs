@@ -52,8 +52,20 @@ pub struct Proxy {
     pub encryption: Option<String>,
     #[serde(rename = "ws-opts", default)]
     pub ws_opts: Option<WsOpts>,
+    #[serde(rename = "ech-opts", default)]
+    pub ech_opts: Option<EchOpts>,
     #[serde(rename = "skip-cert-verify", default)]
     pub skip_cert_verify: bool,
+}
+
+/// ECH（Encrypted Client Hello）配置，防止 TLS SNI 明文泄露。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct EchOpts {
+    #[serde(default)]
+    pub enable: bool,
+    /// DoH 查询目标（如 `cloudflare-ech.com`），缺省用 servername。
+    #[serde(rename = "query-server-name", default)]
+    pub query_server_name: Option<String>,
 }
 
 /// WebSocket 传输参数。
