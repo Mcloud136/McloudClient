@@ -5,7 +5,7 @@
 //!   网络抖动或格式错误导致断网；
 //! - **内容哈希去重**：订阅内容没变就不重建（大规则集重建约 95 ms）；
 //! - **原子替换**：通过 [`AppContext`] 的 `ArcSwap` 无锁切换，读路径无锁；
-//! - **支持本地文件与 HTTP(S)**：HTTP 实现位于 `client_sidecar::fetch`，
+//! - **支持本地文件与 HTTP(S)**：HTTP 实现位于 `crate::fetch`，
 //!   与 sidecar 共用一份；Rust 侧不引入 YAML 依赖，订阅需为
 //!   `script/clash2profile.py` 产出的 JSON profile。
 
@@ -56,7 +56,7 @@ pub async fn fetch(source: &Source) -> Result<Vec<u8>> {
         Source::File(path) => {
             std::fs::read(path).with_context(|| format!("read profile {}", path.display()))
         }
-        Source::Url(url) => client_sidecar::fetch::fetch_url(url).await,
+        Source::Url(url) => crate::fetch::fetch_url(url).await,
     }
 }
 

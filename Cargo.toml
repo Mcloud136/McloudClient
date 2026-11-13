@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/client-core", "crates/client-sidecar", "crates/client-gui", "tools/manifest-sign"]
+members = ["crates/client-core"]
 # edition 2024 成员需要 v3 resolver；显式声明避免 cargo 回退到 v1 的警告。
 resolver = "3"
 
@@ -15,3 +15,11 @@ unimplemented = "deny"
 mem_forget = "deny"
 ignored_unit_patterns = "deny"
 manual_let_else = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[patch."https://github.com/Mcloud136/v2node-rust"]
+v2node-proto = { path = "../v2node-rust/crates/v2node-proto" }

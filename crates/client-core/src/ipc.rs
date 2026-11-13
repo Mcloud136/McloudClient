@@ -13,8 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
-use client_sidecar::{
+use crate::{
     EventSink, Handler, IpcError,
     contract::{
         DEFAULT_LOG_TAIL_LINES, ERR_FORBIDDEN_TARGET, ERR_INVALID_PARAMS, ERR_UNKNOWN_GROUP,
@@ -26,6 +25,7 @@ use client_sidecar::{
         is_loopback_target,
     },
 };
+use async_trait::async_trait;
 use futures::future::join_all;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -524,7 +524,7 @@ pub fn spawn(
     let handler = Arc::new(KernelHandler::new(context, source, geo, env));
     tracing::info!(pipe = %pipe, "ipc server listening");
     drop(tokio::spawn(async move {
-        if let Err(error) = client_sidecar::ipc::pipe::serve(&pipe, handler).await {
+        if let Err(error) = crate::ipc_transport::pipe::serve(&pipe, handler).await {
             tracing::error!(%error, "ipc server stopped");
         }
     }));

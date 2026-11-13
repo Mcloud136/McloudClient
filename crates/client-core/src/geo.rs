@@ -7,6 +7,7 @@
 //! 当前只加载 CN 一个分类（用户订阅里最常见的 `GEOIP,CN` / `GEOSITE,cn`）。
 
 use std::{
+    collections::HashSet,
     net::IpAddr,
     path::{Path, PathBuf},
 };
@@ -14,10 +15,21 @@ use std::{
 use anyhow::{Context, Result};
 use ipnet::IpNet;
 
-/// GeoIP 集合。
+/// 把 IP 统一成 u128：IPv4 映射到 `::ffff:0:0/96`，与原生 IPv6 空间不重叠。
+fn ip_to_u128(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(v4) => 0xffff_0000_0000u128 | u128::from(u32::from(v4)),
+        IpAddr::V6(v6) => u128::from(v6),
+    }
+}
+
+/// GeoIP 集合：加载时把 CIDR 展开为排序区间表，查询用二分（O(log n)）。
 #[derive(Debug, Default)]
 pub struct GeoIp {
-    nets: Vec<IpNet>,
+    /// 按起点排序的闭区间 `[start, end]`（u128 统一地址空间）。
+    ranges: Vec<(u128, u128)>,
+    /// CIDR 条数（保留供观测上报）。
+    len: usize,
 }
 
 impl GeoIp {
@@ -35,46 +47,77 @@ impl GeoIp {
     /// 从文本解析。
     #[must_use]
     pub fn parse(content: &str) -> Self {
-        let nets = content
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter_map(|line| line.parse::<IpNet>().ok())
-            .collect();
-        Self { nets }
+        let mut ranges: Vec<(u128, u128)> = Vec::new();
+        let mut len = 0usize;
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Ok(net) = line.parse::<IpNet>() else {
+                continue;
+            };
+            len += 1;
+            let (start, end) = match net {
+                IpNet::V4(n) => {
+                    let base = 0xffff_0000_0000u128;
+                    (
+                        base | u128::from(u32::from(n.network())),
+                        base | u128::from(u32::from(n.broadcast())),
+                    )
+                }
+                IpNet::V6(n) => (u128::from(n.network()), u128::from(n.broadcast())),
+            };
+            ranges.push((start, end));
+        }
+        ranges.sort_unstable();
+        // 合并重叠/相邻区间为不相交集：CIDR 可能嵌套（如 /8 包含 /24），
+        // 单区间二分要求区间不相交，否则窄区间会遮蔽宽区间导致漏判。
+        let mut merged: Vec<(u128, u128)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+                continue;
+            }
+            merged.push((start, end));
+        }
+        Self {
+            ranges: merged,
+            len,
+        }
     }
 
-    /// 判断 IP 是否属于本集合。
+    /// 判断 IP 是否属于本集合（二分查找覆盖该地址的区间）。
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
-        self.nets.iter().any(|net| cidr_contains(net, ip))
+        let addr = ip_to_u128(ip);
+        // 找起点 <= addr 的最后一个区间，再判 addr 是否落在其终点内。
+        let idx = self.ranges.partition_point(|&(start, _)| start <= addr);
+        idx > 0 && self.ranges[idx - 1].1 >= addr
     }
 
     /// 集合大小（CIDR 条数）。
     #[must_use]
     pub fn len(&self) -> usize {
-        self.nets.len()
+        self.len
     }
 
     /// 是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.nets.is_empty()
+        self.len == 0
     }
 }
 
-/// GeoSite 单条匹配方式。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SiteRule {
-    Suffix(String),
-    Full(String),
-    Keyword(String),
-}
-
-/// GeoSite 集合。
+/// GeoSite 集合：full/suffix 用哈希（O(标签数)），keyword 保留线性（数量少）。
 #[derive(Debug, Default)]
 pub struct GeoSite {
-    rules: Vec<SiteRule>,
+    full: HashSet<String>,
+    suffix: HashSet<String>,
+    keywords: Vec<String>,
+    len: usize,
 }
 
 impl GeoSite {
@@ -92,46 +135,69 @@ impl GeoSite {
     /// 从文本解析。
     #[must_use]
     pub fn parse(content: &str) -> Self {
-        let mut rules = Vec::new();
+        let mut full = HashSet::new();
+        let mut suffix = HashSet::new();
+        let mut keywords = Vec::new();
+        let mut len = 0usize;
         for raw in content.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() || line.starts_with("include:") || line.starts_with("regexp:") {
                 continue;
             }
+            len += 1;
             if let Some(rest) = line.strip_prefix("full:") {
-                rules.push(SiteRule::Full(rest.trim().to_ascii_lowercase()));
+                full.insert(rest.trim().to_ascii_lowercase());
             } else if let Some(rest) = line.strip_prefix("domain:") {
-                rules.push(SiteRule::Suffix(rest.trim().to_ascii_lowercase()));
+                suffix.insert(rest.trim().to_ascii_lowercase());
             } else if let Some(rest) = line.strip_prefix("keyword:") {
-                rules.push(SiteRule::Keyword(rest.trim().to_ascii_lowercase()));
+                keywords.push(rest.trim().to_ascii_lowercase());
             } else {
-                rules.push(SiteRule::Suffix(line.to_ascii_lowercase()));
+                suffix.insert(line.to_ascii_lowercase());
             }
         }
-        Self { rules }
+        Self {
+            full,
+            suffix,
+            keywords,
+            len,
+        }
     }
 
     /// 判断域名是否属于本集合。
+    ///
+    /// full 精确哈希；suffix 沿标签祖先链查哈希（`a.b.com` 查
+    /// `a.b.com`/`b.com`/`com`，等价于原 `domain == suffix || ends_with(".suffix")`）；
+    /// keyword 子串线性匹配。
     #[must_use]
     pub fn contains(&self, domain: &str) -> bool {
-        let domain = domain.to_ascii_lowercase();
-        self.rules.iter().any(|rule| match rule {
-            SiteRule::Suffix(suffix) => suffix_matches(&domain, suffix),
-            SiteRule::Full(full) => domain == *full,
-            SiteRule::Keyword(keyword) => domain.contains(keyword),
-        })
+        let lower = domain.to_ascii_lowercase();
+        if self.full.contains(&lower) {
+            return true;
+        }
+        // 祖先链：从整域开始，逐段去掉最左标签。
+        let mut candidate = lower.as_str();
+        loop {
+            if self.suffix.contains(candidate) {
+                return true;
+            }
+            match candidate.find('.') {
+                Some(pos) => candidate = &candidate[pos + 1..],
+                None => break,
+            }
+        }
+        self.keywords.iter().any(|kw| lower.contains(kw.as_str()))
     }
 
     /// 集合大小（规则条数）。
     #[must_use]
     pub fn len(&self) -> usize {
-        self.rules.len()
+        self.len
     }
 
     /// 是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.len == 0
     }
 }
 

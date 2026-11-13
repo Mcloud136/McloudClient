@@ -6,14 +6,20 @@
 pub mod app;
 pub mod config;
 pub mod context;
+pub mod contract;
 pub mod dns;
+pub mod error;
+pub mod fetch;
 pub mod geo;
 pub mod health;
 pub mod httpproxy;
 pub mod ipc;
+pub mod ipc_transport;
+pub mod logging;
 pub mod metrics;
 pub mod outbound;
 pub mod profile;
+pub mod protocol;
 pub mod redact;
 pub mod relay;
 pub mod reload;
@@ -23,5 +29,6 @@ pub mod service;
 pub mod socks5;
 pub mod udp;
 
-/// 文件日志与内核共用一套实现；保留 `client_core::logging` 路径供既有调用方使用。
-pub use client_sidecar::logging;
+pub use error::IpcError;
+pub use ipc_transport::{EventSink, Handler, IpcTransport};
+pub use protocol::{ErrorBody, MAX_FRAME, Message, VERSION};

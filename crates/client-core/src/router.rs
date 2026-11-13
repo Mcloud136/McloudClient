@@ -14,14 +14,15 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, RwLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
+use crate::contract::{AUTO_NODE, GroupMode, NodeGroupView, NodeView, NodesSnapshot};
 use anyhow::{Context, Result, bail};
-use client_sidecar::contract::{AUTO_NODE, GroupMode, NodeGroupView, NodeView, NodesSnapshot};
+use arc_swap::ArcSwap;
 
 use crate::{
     geo::GeoData,
@@ -38,33 +39,32 @@ pub enum Route {
 }
 
 /// 节点健康状态：`Some(ms)` 表示最近一次探测成功及其耗时。
+///
+/// 读侧（路由热路径）用 `ArcSwap::load_full` 零锁零克隆；写侧（低频探测）
+/// 用 `rcu` 做无锁 copy-on-write，避免每连接克隆整张表。
 #[derive(Debug, Default)]
 pub struct HealthTable {
-    entries: Mutex<HashMap<String, Option<u32>>>,
+    entries: ArcSwap<HashMap<String, Option<u32>>>,
 }
 
 impl HealthTable {
     /// 记录一次探测结果。
     pub fn set(&self, name: &str, latency: Option<u32>) {
-        if let Ok(mut guard) = self.entries.lock() {
-            guard.insert(name.to_owned(), latency);
-        }
+        self.entries.rcu(|current| {
+            let mut next = current.as_ref().clone();
+            next.insert(name.to_owned(), latency);
+            Arc::new(next)
+        });
     }
 
     /// 读取某节点最近一次探测耗时；`None` 表示未知或失败。
     #[must_use]
     pub fn get(&self, name: &str) -> Option<u32> {
-        self.entries
-            .lock()
-            .ok()
-            .and_then(|guard| guard.get(name).copied().flatten())
+        self.entries.load().get(name).copied().flatten()
     }
 
-    fn snapshot(&self) -> HashMap<String, Option<u32>> {
-        self.entries
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+    fn snapshot(&self) -> Arc<HashMap<String, Option<u32>>> {
+        self.entries.load_full()
     }
 }
 
