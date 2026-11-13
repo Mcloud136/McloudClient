@@ -1,6 +1,10 @@
 /target
 /.workbuddy
 
+# GUI 构建产物，不入库
+gui/**/bin/
+gui/**/obj/
+
 # 本地订阅与测试产物，不入库
 /profiles/*.json
 *.log

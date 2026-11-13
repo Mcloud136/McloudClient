@@ -1,0 +1,87 @@
+<Page
+    x:Class="McloudClient.Views.ProxyPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:McloudClient.ViewModels">
+    <Grid Padding="16" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 状态栏 -->
+        <StackPanel Grid.Row="0" Spacing="4">
+            <TextBlock Text="{x:Bind ViewModel.Status, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"/>
+            <TextBlock Text="{x:Bind ViewModel.Metrics, Mode=OneWay}" FontSize="12" Opacity="0.7"/>
+        </StackPanel>
+
+        <!-- 操作栏 -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+            <Button Content="批量测速" Command="{x:Bind ViewModel.ProbeCommand}" IsEnabled="{x:Bind ViewModel.IsProbing, Mode=OneWay, Converter={StaticResource InverseBool}}"/>
+            <Button Content="刷新" Click="OnRefresh"/>
+            <Button Content="加载日志" Command="{x:Bind ViewModel.LoadLogCommand}"/>
+        </StackPanel>
+
+        <!-- 主内容：策略组 + 节点 -->
+        <ScrollViewer Grid.Row="2">
+            <StackPanel Spacing="12">
+                <!-- 策略组 -->
+                <ItemsRepeater ItemsSource="{x:Bind ViewModel.Groups, Mode=OneWay}">
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    CornerRadius="8" Padding="12" Margin="0,4">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                    <TextBlock FontSize="12" Opacity="0.7">
+                                        <Run Text="{Binding Kind}"/> | <Run Text="{Binding Mode}"/> | 当前: <Run Text="{Binding Selected}"/>
+                                    </TextBlock>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+
+                <!-- 节点列表 -->
+                <TextBlock Text="节点" FontSize="16" FontWeight="SemiBold" Margin="0,8,0,4"/>
+                <ItemsRepeater ItemsSource="{x:Bind ViewModel.Nodes, Mode=OneWay}">
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    CornerRadius="6" Padding="10" Margin="0,2">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12">
+                                        <Run Text="{Binding TcpRttMs, FallbackValue='--'}"/><Run Text=" ms"/>
+                                    </TextBlock>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+
+                <!-- 规则 -->
+                <TextBlock Text="规则" FontSize="16" FontWeight="SemiBold" Margin="0,8,0,4"/>
+                <ItemsRepeater ItemsSource="{x:Bind ViewModel.Rules, Mode=OneWay}">
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" FontSize="11" FontFamily="Consolas" Opacity="0.8"/>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- 日志 -->
+        <TextBox Grid.Row="3" Text="{x:Bind ViewModel.LogText, Mode=OneWay}"
+                 IsReadOnly="True" MaxHeight="150" FontFamily="Consolas" FontSize="11"
+                 AcceptsReturn="True" TextWrapping="NoWrap"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+    </Grid>
+</Page>
