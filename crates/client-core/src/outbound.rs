@@ -15,7 +15,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_tungstenite::{
-    Connector, WebSocketStream, connect_async_tls_with_config,
+    Connector, WebSocketStream, client_async_tls_with_config,
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
 };
 use v2node_proto::encryption::{self, ClientEncryptionConfig};
@@ -67,7 +67,16 @@ async fn connect_vless(
     target: &Target,
     command: u8,
 ) -> Result<(Box<dyn AsyncReadWrite>, Vec<JoinHandle<()>>)> {
-    let url = websocket_url(proxy);
+    // URL 用 servername 构建（决定 TLS SNI），TCP 连接走 server（优选域名）。
+    let sni_host = proxy.servername.as_deref().unwrap_or(&proxy.server);
+    let scheme = if proxy.tls { "wss" } else { "ws" };
+    let path = proxy.ws_path();
+    let path = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    let url = format!("{scheme}://{sni_host}:{}{path}", proxy.port);
     let mut request = url.clone().into_client_request()?;
     request
         .headers_mut()
@@ -76,21 +85,27 @@ async fn connect_vless(
         .headers_mut()
         .insert("User-Agent", HeaderValue::from_static("client-core/0.1"));
 
-    let (ws, _) = if proxy.skip_cert_verify && url.starts_with("wss://") {
-        let tls = ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerify))
-            .with_no_client_auth();
-        connect_async_tls_with_config(request, None, true, Some(Connector::Rustls(Arc::new(tls))))
+    let (ws, _) = {
+        // 手动 TCP 连接到 server（优选域名），再让 tungstenite 在已有流上做 TLS（SNI 从 URL 取）。
+        let tcp = TcpStream::connect((&*proxy.server, proxy.port))
             .await
-            .context("websocket TLS connect")?
-    } else {
-        connect_async_tls_with_config(request, None, true, None)
+            .context("tcp connect to preferred server")?;
+        tcp.set_nodelay(true).context("set nodelay")?;
+        let connector = if proxy.tls && proxy.skip_cert_verify {
+            let tls = ClientConfig::builder()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoVerify))
+                .with_no_client_auth();
+            Some(Connector::Rustls(Arc::new(tls)))
+        } else {
+            None
+        };
+        client_async_tls_with_config(request, tcp, None, connector)
             .await
             .context("websocket connect")?
     };
 
-    let (app, ws_pump) = ws_to_io(ws, 65536);
+    let (app, ws_pump) = ws_to_io(ws, 16384);
     let mut pumps = vec![ws_pump];
     let mut plain = if let Some(encryption) = &proxy.encryption {
         let enc_config =
@@ -135,17 +150,6 @@ pub async fn connect_direct(target: &Target) -> Result<Box<dyn AsyncReadWrite>> 
     .context("direct connect")?;
     stream.set_nodelay(true).context("set nodelay")?;
     Ok(Box::new(stream))
-}
-
-fn websocket_url(proxy: &Proxy) -> String {
-    let scheme = if proxy.tls { "wss" } else { "ws" };
-    let path = proxy.ws_path();
-    let path = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    };
-    format!("{scheme}://{}:{}{path}", proxy.server, proxy.port)
 }
 
 fn vless_header(uuid: &str, target: &Target, command: u8) -> Result<Vec<u8>> {
