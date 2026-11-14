@@ -21,10 +21,10 @@ public sealed partial class MainWindow : Window
                 AppWindow.Hide();
             }
         };
-        // 初始页由 SessionCoordinator 决定（审查 A2）：已登录→代理页；未登录→代理页（E7 解耦）
+        // 主窗口仅在登录后打开（QQ 式）；初始页=代理页
         NavView.SelectedItem = NavView.MenuItems[0];
         ContentFrame.Navigate(typeof(ProxyPage));
-        // 登录成功后自动从 LoginPage 切到 AccountPage（状态驱动导航）
+        // 登出后回登录框
         App.Session.StateChanged += OnSessionStateChanged;
     }
 
@@ -32,6 +32,14 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (state == SessionState.LoggedOut)
+            {
+                // 登出：关主窗口，回小登录框
+                var login = new LoginWindow();
+                login.Activate();
+                Close();
+                return;
+            }
             if (NavView.SelectedItem is NavigationViewItem { Tag: "account" })
             {
                 var target = state is SessionState.Authenticated or SessionState.Degraded

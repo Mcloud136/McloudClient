@@ -29,15 +29,25 @@ public partial class App : Application
             return;
         }
 
-        // 解析 --pipe（安装器传入）
         PipeName = AppConfig.ResolvePipeName(Environment.GetCommandLineArgs());
 
-        _window = new MainWindow();
+        // QQ 式：启动 = 小登录框（纯 QQ 式，未登录不可用代理）
+        _window = new LoginWindow();
         _window.Activate();
-        _tray = new TrayService();
-        _tray.Initialize(_window);
+    }
 
-        // 启动会话初始化（异步，不阻塞 UI）
-        _ = Session.InitializeAsync();
+    /// <summary>登录成功后由 LoginWindow 调用：打开大主窗口 + 托盘。幂等（防重复打开）。</summary>
+    public static void OpenMainWindow()
+    {
+        var app = (App)Current;
+        if (app._window is MainWindow) return; // 已打开，幂等
+        var main = new MainWindow();
+        main.Activate();
+        app._window = main;
+        if (app._tray == null)
+        {
+            app._tray = new TrayService();
+            app._tray.Initialize(main);
+        }
     }
 }
