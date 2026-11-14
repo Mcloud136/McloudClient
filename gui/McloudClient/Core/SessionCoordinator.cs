@@ -131,20 +131,12 @@ public sealed class SessionCoordinator : IDisposable
         }
     }
 
-    /// <summary>登出（全设备吊销）。UI 应先确认。</summary>
-    public async Task LogoutAsync(CancellationToken ct = default)
+    /// <summary>登出：仅清本地凭据与缓存，不调服务端（不影响其他设备）。</summary>
+    public void Logout()
     {
-        await _auth.LogoutAsync(ct);
+        _auth.Logout();
         _cachedAccount = null;
         _lastError = null;
-        State = SessionState.LoggedOut;
-    }
-
-    /// <summary>清除本地凭据（不调服务端）。</summary>
-    public void ClearLocalCredentials()
-    {
-        _auth.ClearLocal();
-        _cachedAccount = null;
         State = SessionState.LoggedOut;
     }
 
@@ -157,7 +149,7 @@ public sealed class SessionCoordinator : IDisposable
                 State = SessionState.Locked;
                 break;
             case PanelErrorCategory.Banned:
-                _auth.ClearLocal();
+                _auth.Logout();
                 _cachedAccount = null;
                 State = SessionState.Banned;
                 break;

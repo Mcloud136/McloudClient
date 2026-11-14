@@ -4,7 +4,7 @@ namespace McloudClient.Panel;
 
 /// <summary>
 /// 面板认证服务（v4 §1/§3.2）。
-/// login/verify(=GET /user/info)/logout；静默重登单飞+会话配额 1 次。
+/// login/verify(=GET /user/info)；登出仅清本地；静默重登单飞+会话配额 1 次。
 /// AuthSession 仅 Panel/ 内部；对外只暴露 AccountView。
 /// </summary>
 public sealed class AuthService : IDisposable
@@ -93,23 +93,8 @@ public sealed class AuthService : IDisposable
         }
     }
 
-    /// <summary>登出（POST /user/logout，全设备吊销）。清 session+凭据库+内存密码。</summary>
-    public async Task LogoutAsync(CancellationToken ct = default)
-    {
-        if (_session != null)
-        {
-            try
-            {
-                await _client.RequestAsync("POST", "/api/v1/user/logout", new { }, _session.AuthData, ct);
-            }
-            catch (PanelException) { /* 网络失败也清本地 */ }
-        }
-        _session = null;
-        SecretStore.Delete();
-    }
-
-    /// <summary>清除本地凭据（不调服务端 logout）。</summary>
-    public void ClearLocal()
+    /// <summary>登出：仅清本地 session+凭据库+内存密码，不调服务端（不影响其他设备）。</summary>
+    public void Logout()
     {
         _session = null;
         SecretStore.Delete();

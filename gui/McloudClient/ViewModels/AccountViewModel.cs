@@ -85,10 +85,7 @@ public partial class AccountViewModel : ObservableObject
     private async Task RefreshAsync() => await _session.RefreshAsync();
 
     [RelayCommand]
-    private async Task LogoutAsync() => await _session.LogoutAsync();
-
-    [RelayCommand]
-    private void ClearCredentials() => _session.ClearLocalCredentials();
+    private void Logout() => _session.Logout();
 
     private static string FmtBytes(long b) => b switch
     {
