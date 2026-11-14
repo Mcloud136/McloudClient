@@ -5,6 +5,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// ECH 协商状态编码（供 IPC 暴露）。
+pub const ECH_UNKNOWN: u8 = 0;
+pub const ECH_ACCEPTED: u8 = 1;
+pub const ECH_REJECTED: u8 = 2;
+pub const ECH_NOT_OFFERED: u8 = 3;
+
 #[derive(Debug, Default)]
 pub struct KernelMetrics {
     connections_total: AtomicU64,

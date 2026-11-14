@@ -15,6 +15,11 @@
         <StackPanel Grid.Row="0" Spacing="4">
             <TextBlock Text="{x:Bind ViewModel.Status, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"/>
             <TextBlock Text="{x:Bind ViewModel.Metrics, Mode=OneWay}" FontSize="12" Opacity="0.7"/>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Ellipse Width="10" Height="10" VerticalAlignment="Center"
+                         Fill="{x:Bind ViewModel.EchBrush, Mode=OneWay, Converter={StaticResource StringToBrush}}"/>
+                <TextBlock Text="{x:Bind ViewModel.EchStatus, Mode=OneWay}" FontSize="12" VerticalAlignment="Center"/>
+            </StackPanel>
         </StackPanel>
 
         <!-- 操作栏 -->

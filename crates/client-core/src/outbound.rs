@@ -85,77 +85,94 @@ async fn connect_vless(
         .headers_mut()
         .insert("User-Agent", HeaderValue::from_static("client-core/0.1"));
 
-    let (ws, _) = {
-        // 手动 TCP 连接到 server（优选域名），再让 tungstenite 在已有流上做 TLS（SNI 从 URL 取）。
-        let tcp = TcpStream::connect((&*proxy.server, proxy.port))
-            .await
-            .context("tcp connect to preferred server")?;
-        tcp.set_nodelay(true).context("set nodelay")?;
-        let connector = if proxy.tls {
-            let ech_enabled = proxy.ech_opts.as_ref().is_some_and(|e| e.enable);
-            if ech_enabled {
-                let query_name = proxy
-                    .ech_opts
-                    .as_ref()
-                    .and_then(|e| e.query_server_name.as_deref())
-                    .unwrap_or(sni_host);
-                let tls = match crate::ech::get_ech_config(query_name).await {
-                    Some(ech_config) => {
-                        let provider = rustls::crypto::aws_lc_rs::default_provider();
-                        let builder = ClientConfig::builder_with_provider(Arc::new(provider))
-                            .with_ech(ech_config.into())
-                            .context("build ECH TLS config")?;
-                        if proxy.skip_cert_verify {
-                            builder
-                                .dangerous()
-                                .with_custom_certificate_verifier(Arc::new(NoVerify))
-                                .with_no_client_auth()
-                        } else {
-                            let mut roots = rustls::RootCertStore::empty();
-                            roots.add_parsable_certificates(
-                                rustls_native_certs::load_native_certs().certs,
-                            );
-                            builder.with_root_certificates(roots).with_no_client_auth()
-                        }
+    // 手动 TCP 连接到 server（优选域名），TLS SNI 用 servername。
+    let tcp = TcpStream::connect((&*proxy.server, proxy.port))
+        .await
+        .context("tcp connect to preferred server")?;
+    tcp.set_nodelay(true).context("set nodelay")?;
+
+    let (app, ws_pump) = if proxy.tls {
+        let ech_enabled = proxy.ech_opts.as_ref().is_some_and(|e| e.enable);
+        if ech_enabled {
+            // ECH 启用：手动 tokio-rustls 握手，以便读取 ech_status（Rejected 告警）。
+            let query_name = proxy
+                .ech_opts
+                .as_ref()
+                .and_then(|e| e.query_server_name.as_deref())
+                .unwrap_or(sni_host);
+            let tls_config = match crate::ech::get_ech_config(query_name).await {
+                Some(ech_config) => {
+                    let provider = rustls::crypto::aws_lc_rs::default_provider();
+                    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+                        .with_ech(ech_config.into())
+                        .context("build ECH TLS config")?;
+                    if proxy.skip_cert_verify {
+                        builder
+                            .dangerous()
+                            .with_custom_certificate_verifier(Arc::new(NoVerify))
+                            .with_no_client_auth()
+                    } else {
+                        let mut roots = rustls::RootCertStore::empty();
+                        roots.add_parsable_certificates(
+                            rustls_native_certs::load_native_certs().certs,
+                        );
+                        builder.with_root_certificates(roots).with_no_client_auth()
                     }
-                    None => {
-                        // ECH 查询失败，降级为普通 TLS
-                        if proxy.skip_cert_verify {
-                            ClientConfig::builder()
-                                .dangerous()
-                                .with_custom_certificate_verifier(Arc::new(NoVerify))
-                                .with_no_client_auth()
-                        } else {
-                            let mut roots = rustls::RootCertStore::empty();
-                            roots.add_parsable_certificates(
-                                rustls_native_certs::load_native_certs().certs,
-                            );
-                            ClientConfig::builder()
-                                .with_root_certificates(roots)
-                                .with_no_client_auth()
-                        }
-                    }
-                };
-                Some(Connector::Rustls(Arc::new(tls)))
-            } else if proxy.skip_cert_verify {
-                let tls = ClientConfig::builder()
-                    .dangerous()
-                    .with_custom_certificate_verifier(Arc::new(NoVerify))
-                    .with_no_client_auth();
-                Some(Connector::Rustls(Arc::new(tls)))
-            } else {
-                // 默认：tungstenite 内部用系统根证书
-                None
+                }
+                None => {
+                    // DoH 失败：降级普通 TLS，标记未提供 ECH。
+                    crate::ech::set_last_status(crate::metrics::ECH_NOT_OFFERED);
+                    tracing::warn!(proxy = %proxy.name, "ECH config unavailable, plain TLS (SNI exposed)");
+                    plain_tls_config(proxy.skip_cert_verify)
+                }
+            };
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config));
+            let server_name = ServerName::try_from(sni_host.to_owned())
+                .context("parse servername for ECH TLS")?;
+            let tls_stream = connector
+                .connect(server_name, tcp)
+                .await
+                .context("ECH TLS handshake")?;
+            let ech_status = tls_stream.get_ref().1.ech_status();
+            let code = match ech_status {
+                rustls::client::EchStatus::Accepted => crate::metrics::ECH_ACCEPTED,
+                rustls::client::EchStatus::Rejected => crate::metrics::ECH_REJECTED,
+                _ => crate::metrics::ECH_NOT_OFFERED,
+            };
+            crate::ech::set_last_status(code);
+            match ech_status {
+                rustls::client::EchStatus::Accepted => {
+                    tracing::info!(proxy = %proxy.name, "ECH accepted, outer SNI encrypted");
+                }
+                rustls::client::EchStatus::Rejected => {
+                    tracing::warn!(proxy = %proxy.name, "ECH REJECTED by server, outer SNI in plaintext");
+                }
+                other => {
+                    tracing::warn!(proxy = %proxy.name, ?other, "ECH not accepted");
+                }
             }
+            let (ws, _) = tokio_tungstenite::client_async(request, tls_stream)
+                .await
+                .context("websocket over ECH TLS")?;
+            ws_to_io(ws, 16384)
         } else {
-            None
-        };
-        client_async_tls_with_config(request, tcp, None, connector)
+            let connector = if proxy.skip_cert_verify {
+                Some(Connector::Rustls(Arc::new(plain_tls_config(true))))
+            } else {
+                None
+            };
+            let (ws, _) = client_async_tls_with_config(request, tcp, None, connector)
+                .await
+                .context("websocket connect")?;
+            ws_to_io(ws, 16384)
+        }
+    } else {
+        let (ws, _) = client_async_tls_with_config(request, tcp, None, None)
             .await
-            .context("websocket connect")?
+            .context("websocket connect")?;
+        ws_to_io(ws, 16384)
     };
 
-    let (app, ws_pump) = ws_to_io(ws, 16384);
     let mut pumps = vec![ws_pump];
     let mut plain = if let Some(encryption) = &proxy.encryption {
         let enc_config =
@@ -272,6 +289,22 @@ where
         let _ = pump_writer.shutdown().await;
     });
     (app, join)
+}
+
+/// 普通 TLS 配置（不启用 ECH）。
+fn plain_tls_config(skip_cert_verify: bool) -> ClientConfig {
+    if skip_cert_verify {
+        ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerify))
+            .with_no_client_auth()
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth()
+    }
 }
 
 /// 仅测试用：跳过证书校验。

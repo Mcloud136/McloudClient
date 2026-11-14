@@ -3,6 +3,7 @@
 //! 防止 TLS SNI 明文泄露。CF 站点的 ECH 公钥通过 DNS HTTPS 记录发布，
 //! 客户端启动时预取、定期刷新、查询失败时降级为普通 TLS。
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -11,6 +12,20 @@ use rustls::client::EchConfig;
 use rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
 use rustls_pki_types::EchConfigListBytes;
 use tokio::sync::Mutex;
+
+/// 最近一次 ECH 协商状态（全局，供 IPC metrics 暴露）。
+static LAST_ECH_STATUS: AtomicU8 = AtomicU8::new(crate::metrics::ECH_UNKNOWN);
+
+/// 记录最近一次 ECH 协商状态。
+pub fn set_last_status(status: u8) {
+    LAST_ECH_STATUS.store(status, Ordering::Relaxed);
+}
+
+/// 最近一次 ECH 协商状态编码。
+#[must_use]
+pub fn last_status() -> u8 {
+    LAST_ECH_STATUS.load(Ordering::Relaxed)
+}
 
 /// ECH 缓存刷新间隔。
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);

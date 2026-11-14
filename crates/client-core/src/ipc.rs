@@ -164,6 +164,12 @@ impl KernelHandler {
                 reload::Source::File(_) => "file",
                 reload::Source::Url(_) => "url",
             },
+            "ech_status": match crate::ech::last_status() {
+                crate::metrics::ECH_ACCEPTED => "accepted",
+                crate::metrics::ECH_REJECTED => "rejected",
+                crate::metrics::ECH_NOT_OFFERED => "not_offered",
+                _ => "unknown",
+            },
         })
     }
 

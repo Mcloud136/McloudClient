@@ -15,6 +15,19 @@ public partial class ProxyViewModel : ObservableObject
     [ObservableProperty] private bool _isProbing;
     [ObservableProperty] private string _logText = "";
 
+    private string _echStatus = "未检测";
+    public string EchStatus
+    {
+        get => _echStatus;
+        set => SetProperty(ref _echStatus, value);
+    }
+    private string _echBrush = "Gray";
+    public string EchBrush
+    {
+        get => _echBrush;
+        set => SetProperty(ref _echBrush, value);
+    }
+
     public ObservableCollection<NodeGroupView> Groups { get; } = [];
     public ObservableCollection<NodeView> Nodes { get; } = [];
     public ObservableCollection<string> Rules { get; } = [];
@@ -39,6 +52,15 @@ public partial class ProxyViewModel : ObservableObject
             var mv = metrics.Deserialize<MetricsView>()!;
             Status = $"内核已连接 | 规则 {mv.Rules} | 运行 {mv.UptimeS}s";
             Metrics = $"活跃 {mv.Active} | 总 {mv.Total} | ↑ {Fmt(mv.BytesUp)} ↓ {Fmt(mv.BytesDown)}";
+
+            var ech = metrics.TryGetProperty("ech_status", out var e) ? e.GetString() : "unknown";
+            (EchStatus, EchBrush) = ech switch
+            {
+                "accepted" => ("ECH 已启用 · SNI 加密", "Green"),
+                "rejected" => ("ECH 被拒绝 · SNI 明文", "Red"),
+                "not_offered" => ("ECH 未启用 · SNI 明文", "Orange"),
+                _ => ("ECH 未检测", "Gray"),
+            };
 
             var snapshot = nodes.Deserialize<NodesSnapshot>()!;
             Groups.Clear();
