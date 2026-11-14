@@ -20,4 +20,12 @@
   <ItemGroup>
     <Content Include="Assets\icon.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- 面板混淆密钥：编译期嵌入（v4 §2）。缺失硬失败，不产出残缺二进制。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="Panel\sec-password.txt" Condition="Exists('Panel\sec-password.txt')" />
+  </ItemGroup>
+  <Target Name="CheckPanelKey" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('Panel\sec-password.txt')"
+           Text="缺少 Panel/sec-password.txt。请从 D:\wxmuma\_secrets\mcloud-panel\sec_password.txt 复制（见 docs/g2a-login-plan.md §2）。CI 用占位密钥。" />
+  </Target>
 </Project>

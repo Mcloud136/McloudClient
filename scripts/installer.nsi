@@ -109,5 +109,7 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\McloudClient"
+  ; 清理面板凭据（v4 审查 C6）：CredDelete 通过 PowerShell 调用 advapi32。
+  nsExec::ExecToLog 'powershell -NoProfile -Command "Add-Type -MemberDefinition ''[DllImport(\"advapi32.dll\",CharSet=CharSet.Unicode)]public static extern bool CredDelete(string t,int ty,int f);'' -Name W -Namespace N; [N.W]::CredDelete(\"McloudClient:Panel\",1,0)"'
   ; 保留 $R9\McloudClient（快照/日志），避免误删用户数据。
 SectionEnd

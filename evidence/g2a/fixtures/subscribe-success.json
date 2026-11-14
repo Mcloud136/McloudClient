@@ -1,0 +1,1 @@
+{"data":{"plan_id":19,"token":"TEST_TOKEN_PLACEHOLDER","expired_at":null,"u":19199,"d":102482,"transfer_enable":5368709120,"device_limit":null,"email":"test@example.com","uuid":"TEST_UUID_PLACEHOLDER","plan":{"id":19,"name":"测试套餐","transfer_enable":5},"alive_ip":0,"subscribe_url":"https://example.com/subscribe/TEST_TOKEN_PLACEHOLDER","reset_day":null,"allow_new_period":1}}

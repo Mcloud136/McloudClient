@@ -1,0 +1,17 @@
+<Page
+    x:Class="McloudClient.Views.LoginPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Padding="24" MaxWidth="400" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <StackPanel Spacing="12">
+            <TextBlock Text="登录面板账号" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center"/>
+            <TextBlock Text="{x:Bind ViewModel.StatusText, Mode=OneWay}" FontSize="12" Opacity="0.7" HorizontalAlignment="Center"/>
+            <TextBox Header="邮箱" Text="{x:Bind ViewModel.Email, Mode=TwoWay}" PlaceholderText="user@example.com"/>
+            <PasswordBox x:Name="PasswordInput" Header="密码" PasswordRevealMode="Peek"/>
+            <CheckBox Content="记住我（保存密码到 Windows 凭据库）" IsChecked="{x:Bind ViewModel.RememberMe, Mode=TwoWay}"/>
+            <Button Content="登录" Command="{x:Bind ViewModel.LoginCommand}" HorizontalAlignment="Stretch"
+                    IsEnabled="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource InverseBool}}"/>
+            <TextBlock Text="{x:Bind ViewModel.ErrorText, Mode=OneWay}" Foreground="Red" TextWrapping="Wrap" FontSize="12"/>
+        </StackPanel>
+    </Grid>
+</Page>
