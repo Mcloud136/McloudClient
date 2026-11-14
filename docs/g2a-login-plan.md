@@ -1,8 +1,9 @@
 # G2a 实施计划：面板登录 + 凭据存储
 
-> 状态：v4（采纳外部审查 40 项修订，待审批）。
+> 状态：**已实施并验收**（4A 48 测试全绿 + 4B 实机 6/6，2026-11-14）。
 > 演进：v1 文档照搬（废弃）→ v2/v2.1 审查修正 → v3 实测重写 → v3.1 三轮自审 →
-> **v4 外部审查修订**（g2a-login-plan-review.md，40 项：38 采纳 + 2 修正采纳）。
+> **v4 外部审查修订**（g2a-login-plan-review.md，40 项：38 采纳 + 2 修正采纳）→
+> **v5 实施后修订**（2026-11-15：纯 QQ 式两段窗口取代 E7 解耦；登出仅清本地）。
 > 已裁决：SEC_PASSWORD 编译期嵌入；凭据存 Credential Manager（存密码不存 JWT）；
 > **站点基址编译期固定（v4：移除可编辑，防凭据劫持）**。
 
@@ -80,8 +81,9 @@ body AES-GCM → base64 + x-origin-content-type；响应 x-encrypt-response:1 �
 ### 0.5 会话语义（源码核实）
 
 - **login 不互踢**：generateAuthData 只 addSession → 多端共存，静默重登不踢其他设备。
-- **logout 全设备吊销**：clearUserSessions(userId) → UI 确认框必须提示
-  「将同时退出所有设备」。
+- **logout 全设备吊销**：clearUserSessions(userId)。**客户端不调用该接口**
+  （2026-11-15 裁决：日常登出仅清本地，不影响其他设备；全设备吊销留作未来
+  「账号安全」功能）。
 - JWT TTL=86400（24h）；校验缓存 900s（15min）；logout 即清缓存（P6 实测立即 403）。
 
 ### 0.6 现有代码/安装器事实（v4 新增，审查 B1/B2/E6 核实）
@@ -115,7 +117,7 @@ gui/McloudClient/
 │   │                              重试：仅 GET 幂等，1s/2s/4s 上限 3 次（审查 C8）；
 │   │                              日志只写方法名/状态码/耗时
 │   ├─ AuthService.cs              LoginAsync→AuthSession(token,is_admin,auth_data)
-│   │                              VerifyAsync=GET /user/info；LogoutAsync=POST logout
+│   │                              VerifyAsync=GET /user/info；Logout=仅清本地（不调服务端）
 │   │                              静默重登：SemaphoreSlim(1,1) 单飞 + 会话级配额 1 次
 │   │                              （审查 A3/B4/D1）
 │   ├─ SecretStore.cs              Win32 CredWriteW/ReadW/DeleteW P/Invoke；
@@ -129,9 +131,11 @@ gui/McloudClient/
 ├─ Views/LoginPage.xaml(.cs)       邮箱+PasswordBox+记住我(默认关)+登录；
 │                                  **无站点编辑**（编译期固定）；错误显示原始消息；
 │                                  Locked/Banned 状态展示（审查 B5）
-├─ Views/AccountPage.xaml(.cs)     白名单字段展示/登出(全设备提示)/清除凭据
+├─ Views/AccountPage.xaml(.cs)     白名单字段展示/退出登录（仅清本地）
+├─ LoginWindow.xaml(.cs)         [v5 新增] QQ 式登录小窗（360×480，不可缩放）；
+│                                  启动静默登录；成功→App.OpenMainWindow（幂等）
 ├─ MainWindow.xaml(.cs)          [改] NavigationView（代理/账户；订阅/商店占位）；
-│                                  初始页由 SessionCoordinator 决定（审查 A2）
+│                                  仅登录后打开；关闭=隐藏到托盘；登出→回登录小窗
 ├─ Views/ProxyPage.xaml.cs       [改] 管道名用 AppConfig（消费 --pipe）
 ├─ App.xaml.cs                   [改] 初始化 SessionCoordinator；单实例 Mutex
 ├─ McloudClient.csproj           [改] 密钥嵌入+BeforeBuild 硬失败（§2）
@@ -161,7 +165,7 @@ evidence/g2a/                    [新] 探针脚本+脱敏响应 fixture（审�
   - RememberMe=开：成功登录 → 写凭据库（二次加密）→ 进程内存保留密码（供静默重登）。
   - RememberMe=关：成功登录 → **密码仅驻留进程内存**（供静默重登）→ 进程退出即失；
     不写凭据库。**"置空"指不持久化，非进程内立即清除**（否则静默重登无凭据）。
-  - 登出/清除凭据：内存密码 + 凭据库 + session 全清。
+  - 退出登录：内存密码 + 凭据库 + session 全清（仅本地，不调服务端）。
 - PasswordBox 禁复制；C# 字符串驻留风险注明（审查 C4，平台边界 P2）。
 - 审计：Views/ViewModels 不得引用 AuthSession/SecretStore 内部成员。
 
@@ -182,7 +186,7 @@ evidence/g2a/                    [新] 探针脚本+脱敏响应 fixture（审�
 | Authenticated | 403 Expired | Authenticating | **静默重登（单飞+会话配额 1 次）** |
 | Authenticated | 403 Banned | Banned | 清 session；不重登 |
 | Authenticated | 数据拉取失败 | Degraded | 缓存 DTO+「上次更新于 X」；代理不受影响 |
-| Authenticated | 用户登出 | LoggedOut | 确认框「退出所有设备」→POST logout→清全部 |
+| Authenticated | 用户退出登录 | LoggedOut | 仅清本地（session+凭据库）→关主窗口回登录框 |
 | Degraded | 刷新成功 | Authenticated | 更新 DTO |
 | Locked | 用户手动重试 | Authenticating | 手动不受配额限制 |
 | Banned | 用户手动重试 | Authenticating | 同上 |
@@ -192,8 +196,10 @@ evidence/g2a/                    [新] 探针脚本+脱敏响应 fixture（审�
 - 静默重登 `SemaphoreSlim(1,1)`：并发 403 只触发一次 login，其余等待结果。
 - 会话级配额：`Interlocked` 标志，进程生命周期内静默重登最多 1 次；
   手动登录不受限。
-- **未登录态与数据面解耦（审查 E7）**：代理页/托盘/系统代理在未登录时全可用；
-  登录仅驱动账户页展示。
+- **纯 QQ 式两段窗口（2026-11-15 用户裁决，取代 E7 解耦）**：启动=360×480
+  登录小窗（LoginWindow），未登录不可用代理；登录成功→大主窗口+托盘
+  （幂等：Activated 多次触发曾致双窗口/双托盘，三层判重修复）；
+  退出登录→关主窗口回登录小窗。
 
 ### 3.3 凭据存储（v4 补强）
 - Win32 P/Invoke（advapi32），CRED_TYPE_GENERIC + CRED_PERSIST_LOCAL_MACHINE。
@@ -236,7 +242,7 @@ evidence/g2a/                    [新] 探针脚本+脱敏响应 fixture（审�
 └─ 网络异常/超时 → Network（缓存 DTO；手动重试）
 ```
 
-- 重试参数（C8）：仅 GET 幂等；间隔 1s/2s/4s；单请求总超时 30s；login/logout 永不重试。
+- 重试参数（C8）：仅 GET 幂等；间隔 1s/2s/4s；单请求总超时 30s；login 永不重试。
 - 消息匹配不区分大小写包含；中文关键词从 zh-CN.json 核实；英文兜底。
 
 ## 4. 门禁（v4：离线自动化 + 人工实机分离，审查 E4）
@@ -257,7 +263,9 @@ evidence/g2a/                    [新] 探针脚本+脱敏响应 fixture（审�
 
 ### 4B. 人工实机验收（记录，不阻断）
 
-- 真密钥构建 → 实机 login→info→logout→旧 JWT 403（复刻 P2/P4/P5/P6）。
+- 真密钥构建 → 实机 login→info 200→退出登录→本地凭据清空（复刻 P2/P4）。
+  注：v4 原含 logout→旧 JWT 403（P5/P6），2026-11-14 已实测通过并留档；
+  2026-11-15 起客户端不再调用 logout 接口，该步不再属于客户端验收。
 - 错密码实机仅 1 次；锁定/封禁不实机触发。
 - **测试账号审查期间已消耗 5 次错密码，可能锁定 60 分钟——遇 429 属预期，
   等待解锁，不得连续试错**。
@@ -283,7 +291,7 @@ recaptcha（is_recaptcha=0 实测）；改密（G2b）；GUI 拉起内核（G2b�
 | CI 干净构建失败 | 占位密钥 + fixture 测试（E3） |
 | 同用户进程读凭据 | 二次加密提高门槛；平台边界注明（C4/C5，P2） |
 | C# 字符串内存残留 | 不声称完全消除；SecureString 不适用 WinUI PasswordBox（注明） |
-| logout 踢掉其他设备 | 确认框明示（§0.5） |
+| 服务端会话残留（登出不吊销） | 有意取舍：日常登出仅清本地；JWT 24h 自然过期，全设备吊销留作账号安全功能 |
 | 多实例凭据竞争 | Mutex 单实例（D10） |
 | 管道名/配置漂移 | AppConfig 统一 + --pipe 消费 + 安装器同步（B1/B2/E6） |
 | 卸载残留凭据 | installer.nsi 卸载段 CredDelete（C6） |
@@ -299,9 +307,9 @@ recaptcha（is_recaptcha=0 实测）；改密（G2b）；GUI 拉起内核（G2b�
 | V4 | 状态机全迁移表覆盖；并发 403 仅 1 次 login；配额 1 次 | 4A-3 |
 | V5 | RememberMe=关：退出进程后凭据库无记录；进程内静默重登可用 | 4A-3 |
 | V6 | --pipe 参数覆盖默认管道名 | 4A-5 |
-| V7 | 未登录：代理页/托盘/系统代理全可用 | 4A-5 |
+| V7 | 纯 QQ 式：未登录只见登录小窗（无代理/托盘）；登录后单主窗口+单托盘；登出回登录框 | 4A-5 |
 | V8 | AccountView 仅含白名单字段；Views/ViewModels 零凭据引用 | 4A-6 |
-| V9 | 实机 login→info 200→logout→旧 JWT 403 | 4B |
+| V9 | 实机 login→info 200→退出登录→凭据库无记录（不调服务端 logout） | 4B |
 | V10 | 实机错密码 1 次→InvalidCredentials 分类正确且不重试 | 4B |
 | V11 | 登录耗时 < 5s（正常网络）；超时 30s 触发 Network | 4B |
 | V12 | 卸载后凭据库无 McloudClient:Panel 条目 | 4B |
@@ -337,3 +345,9 @@ evidence/g2a/
   二次加密+卸载清理（C5/C6）；敏感字段白名单（A7）；门禁离线/实机分离（E4）；
   证据入库（E5）；验收标准表（A1）；--pipe 消费+单实例+配置统一（B2/D10/E6）；
   未登录代理解耦（E7）；上游文档同步（E1/E2）。
+- **v5（2026-11-15，实施后修订）**：① 纯 QQ 式两段窗口（用户裁决）——
+  启动=登录小窗、未登录不可用代理、登录后单主窗口+单托盘（幂等判重修复
+  Activated 多次触发导致的双窗口/双托盘）、登出回登录框；**E7 解耦作废**，
+  V7 改写。② 登出仅清本地（用户裁决）——删除 POST /user/logout 调用与
+  「清除已保存凭据」冗余按钮，按钮改「退出登录」；V9/4B/迁移表/风险表同步。
+  提交：583c9fb（QQ 式+判重）、221725b（本地登出）；48 测试全绿。

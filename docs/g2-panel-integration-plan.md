@@ -1,7 +1,18 @@
-# G2 面板账号集成 · 实现方案（待审批，未动代码）
+# G2 面板账号集成 · 实现方案
 
 > 决策已确认：① 订阅注入用**新增 IPC `apply_profile`**；② SEC_PASSWORD **编译期嵌入**。
-> 本文档为实施方案，审批后才开始编码。
+>
+> **进度状态单（唯一事实来源，2026-11-15 更新）**
+>
+> | 阶段 | 状态 | 依据 |
+> |---|---|---|
+> | G2-内核 apply_profile + --managed | ✅ 完成 | ee56578；cargo 全绿 |
+> | G2a 登录+凭据存储 | ✅ 完成并验收 | 5966d0c/5aa6a86；48 测试 + 4B 实机 6/6（evidence/g2a/acceptance.md） |
+> | G2a 后 UX 修订 | ✅ 完成 | 583c9fb 纯 QQ 式两段窗口+双窗口/托盘判重修复；221725b 登出仅清本地 |
+> | G2b 订阅同步 | ⏳ 待实施 | AccountPage 展示已随 G2a 落地；剩订阅拉取→YAML 解析→apply_profile 注入 |
+> | G2c 商店+二维码 | ⏳ 待实施 | QRCoder PngByteQRCode（§8 已核实） |
+>
+> 注意：纯 QQ 式下**未登录不可用代理**，G2b 的订阅同步只能在登录成功后触发。
 
 ## 0. 范围与原则
 
@@ -85,9 +96,10 @@ login → getSubscribe → subscribe_url
 ## 5. 分阶段与门禁
 
 - **G2-内核** apply_profile + 契约 + 测试（cargo fmt/clippy/test 全绿）。
-- **G2a** 登录链路：PanelCrypto/PanelClient/AuthService/SecretStore/LoginPage。
-  门禁：实机 login→info 验证→logout；凭据审计（View 不引用 Panel 内部类型）。
-- **G2b** 订阅同步 + AccountPage。门禁：实机同步→内核 nodes 出现订阅节点→测速可用。
+- **G2a** 登录链路：PanelCrypto/PanelClient/AuthService/SecretStore/LoginPage。✅ 已完成。
+  门禁实跑：48 离线测试 + 4B 实机 6/6；凭据审计通过。后续修订：登出仅清本地
+  （不调 /user/logout）；入口改 QQ 式 LoginWindow（详见 g2a-login-plan.md v5）。
+- **G2b** 订阅同步。门禁：实机同步→内核 nodes 出现订阅节点→测速可用。（AccountPage 已随 G2a 落地）
 - **G2c** 商店 + ShopPage + 二维码。门禁：实机下单→二维码渲染→订单轮询。
 
 ## 6. 风险

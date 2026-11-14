@@ -1,8 +1,25 @@
 # ADR 0004：账号体系集成的架构边界
 
-- **状态**：提案（2026-11-12，待用户确认）
+- **状态**：已批准（2026-11-12）；**部分被取代**（2026-11-15 标注，见下方更正块）
 - **相关**：ADR 0001 / 0002 / 0003、`docs/c2-account-integration-design.md`、`docs/c1-ipc-contract.md` §1、`docs/c1-roadmap-2026-11-12.md`
 - **触发**：用户临时变更需求 —— 客户端集成 v2board 账号登录、订阅信息、订阅购买与账户管理。
+
+> **⚠️ 2026-11-15 更正（以现状为准，实施依据 `docs/g2a-login-plan.md` v5）**
+>
+> 本 ADR 写于 egui+sidecar 架构时期，GUI 推翻重做为 **WinUI 3 + C#** 后，
+> 以下条目已被取代，但**核心边界原则不变**（凭据隔离在专门模块、内核零凭据、
+> 不引 WebView、只依赖面板 API）：
+>
+> | 原条目 | 现状 |
+> |---|---|
+> | L1 sidecar `Secret<T>` | GUI 进程 `Panel/` 目录隔离；AuthSession 仅 Panel 内部，View/ViewModel 只拿 AccountView 白名单 DTO |
+> | L3 egui 纯 Rust 二维码 | WinUI 3 + QRCoder `PngByteQRCode`（仍不引 WebView） |
+> | L5 自有 Rust HTTP 客户端 | C# HttpClient + 中间件加密（PanelClient） |
+> | L6 sidecar mpsc | GUI↔内核命名管道不变；账号态全在 GUI 进程 |
+> | L7 只存 auth_data 不存密码 | **反转**：本面板 auth_data=base64(email:password) 且 JWT 24h 过期需静默重登，裁决为**存密码不存 JWT**（Credential Manager + DPAPI 二次加密） |
+> | §6.1 重新评估条件 | 已触发：面板实为 JWT+会话管理（G2a 源码核实），登录态按 JWT 语义实现 |
+>
+> 登出语义（2026-11-15 裁决）：**仅清本地**，不调面板全设备吊销接口。
 
 ## 1. 背景
 
