@@ -24,6 +24,22 @@ public sealed partial class MainWindow : Window
         // 初始页由 SessionCoordinator 决定（审查 A2）：已登录→代理页；未登录→代理页（E7 解耦）
         NavView.SelectedItem = NavView.MenuItems[0];
         ContentFrame.Navigate(typeof(ProxyPage));
+        // 登录成功后自动从 LoginPage 切到 AccountPage（状态驱动导航）
+        App.Session.StateChanged += OnSessionStateChanged;
+    }
+
+    private void OnSessionStateChanged(SessionState state)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (NavView.SelectedItem is NavigationViewItem { Tag: "account" })
+            {
+                var target = state is SessionState.Authenticated or SessionState.Degraded
+                    ? typeof(AccountPage) : typeof(LoginPage);
+                if (ContentFrame.CurrentSourcePageType != target)
+                    ContentFrame.Navigate(target);
+            }
+        });
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)

@@ -80,7 +80,19 @@ public sealed class PanelClient : IDisposable
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(RequestTimeout);
 
-        var ivB64 = PanelCrypto.NewIvB64();
+        // body 加密与 x-salt 必须用同一 IV（中间件用 x-salt 解密 body）。
+        string ivB64;
+        string? cipherB64 = null;
+        if (bodyObj != null)
+        {
+            var json = JsonSerializer.Serialize(bodyObj);
+            (cipherB64, ivB64) = PanelCrypto.EncryptBody(json);
+        }
+        else
+        {
+            ivB64 = PanelCrypto.NewIvB64();
+        }
+
         var hashedPath = PanelCrypto.HashPath(pathname);
         using var req = new HttpRequestMessage(
             method.Equals("POST", StringComparison.OrdinalIgnoreCase) ? HttpMethod.Post : HttpMethod.Get,
@@ -90,11 +102,8 @@ public sealed class PanelClient : IDisposable
         if (auth != null)
             req.Headers.TryAddWithoutValidation("Authorization", auth); // 裸 JWT，无 Bearer（§0.3 C7）
 
-        if (bodyObj != null)
+        if (cipherB64 != null)
         {
-            var json = JsonSerializer.Serialize(bodyObj);
-            var (cipherB64, bodyIvB64) = PanelCrypto.EncryptBody(json);
-            // body 加密用独立 IV（与 x-salt 一致：实测协议用同一 IV）
             req.Content = new StringContent(cipherB64, Encoding.UTF8, "text/plain");
             req.Headers.TryAddWithoutValidation("x-origin-content-type", "application/json");
         }

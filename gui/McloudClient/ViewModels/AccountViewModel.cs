@@ -65,9 +65,13 @@ public partial class AccountViewModel : ObservableObject
         }
     }
 
+    /// <summary>登录前同步回调（LoginPage 注入，兼容 UIA SetValue 不触发 PasswordChanged）。</summary>
+    public Action? PreLoginSync { get; set; }
+
     [RelayCommand]
     private async Task LoginAsync()
     {
+        PreLoginSync?.Invoke();
         if (string.IsNullOrWhiteSpace(Email) || string.IsNullOrWhiteSpace(Password))
         {
             ErrorText = "请输入邮箱和密码";
