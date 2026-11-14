@@ -27,8 +27,14 @@ pub fn last_status() -> u8 {
     LAST_ECH_STATUS.load(Ordering::Relaxed)
 }
 
-/// ECH 缓存刷新间隔。
-const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+/// ECH 缓存刷新间隔（测试可用 MCLOUD_ECH_TTL_SECS 覆盖）。
+fn refresh_interval() -> Duration {
+    std::env::var("MCLOUD_ECH_TTL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(300))
+}
 
 /// 缓存条目：ECH config + 获取时间。
 struct CacheEntry {
@@ -47,7 +53,7 @@ pub async fn get_ech_config(query_name: &str) -> Option<EchConfig> {
 
     // 查缓存
     if let Some((_, entry)) = entries.iter().find(|(name, _)| name == query_name)
-        && entry.fetched_at.elapsed() < REFRESH_INTERVAL
+        && entry.fetched_at.elapsed() < refresh_interval()
     {
         return Some(entry.config.clone());
     }
