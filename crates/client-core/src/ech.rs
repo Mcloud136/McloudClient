@@ -67,7 +67,7 @@ pub async fn get_ech_config(query_name: &str) -> Option<EchConfig> {
             Some(config)
         }
         Err(error) => {
-            tracing::warn!(query_name, %error, "ECH DoH fetch failed, falling back to plain TLS");
+            tracing::warn!(query_name, error = ?error, "ECH DoH fetch failed, falling back to plain TLS");
             // 过期缓存仍可用（降级优于无 ECH）
             entries
                 .iter()
@@ -79,7 +79,10 @@ pub async fn get_ech_config(query_name: &str) -> Option<EchConfig> {
 
 /// DoH 查询 HTTPS 记录，提取 ech 参数，构建 EchConfig。
 async fn fetch_ech_config(query_name: &str) -> Result<EchConfig> {
-    let url = format!("https://dns.alidns.com/resolve?name={query_name}&type=HTTPS");
+    // 测试覆盖：MCLOUD_DOH_OVERRIDE 指向本地 DoH（用于模拟 ECH Rejected）。
+    let base = std::env::var("MCLOUD_DOH_OVERRIDE")
+        .unwrap_or_else(|_| "https://dns.alidns.com/resolve".to_owned());
+    let url = format!("{base}?name={query_name}&type=HTTPS");
     let response = crate::fetch::fetch_url(&url)
         .await
         .context("DoH HTTPS query")?;

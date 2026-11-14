@@ -129,10 +129,15 @@ async fn connect_vless(
             let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config));
             let server_name = ServerName::try_from(sni_host.to_owned())
                 .context("parse servername for ECH TLS")?;
-            let tls_stream = connector
-                .connect(server_name, tcp)
-                .await
-                .context("ECH TLS handshake")?;
+            let tls_stream = match connector.connect(server_name, tcp).await {
+                Ok(s) => s,
+                Err(error) => {
+                    // ECH 被服务器拒绝时 rustls 握手直接失败（不静默降级）。
+                    crate::ech::set_last_status(crate::metrics::ECH_REJECTED);
+                    tracing::warn!(proxy = %proxy.name, %error, "ECH REJECTED: TLS handshake failed");
+                    return Err(error).context("ECH TLS handshake");
+                }
+            };
             let ech_status = tls_stream.get_ref().1.ech_status();
             let code = match ech_status {
                 rustls::client::EchStatus::Accepted => crate::metrics::ECH_ACCEPTED,
