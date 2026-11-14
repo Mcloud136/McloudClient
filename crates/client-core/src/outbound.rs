@@ -94,72 +94,86 @@ async fn connect_vless(
     let (app, ws_pump) = if proxy.tls {
         let ech_enabled = proxy.ech_opts.as_ref().is_some_and(|e| e.enable);
         if ech_enabled {
-            // ECH 启用：手动 tokio-rustls 握手，以便读取 ech_status（Rejected 告警）。
+            // ECH 启用：手动握手读取 ech_status；被拒绝时重拉/重试/有界降级。
             let query_name = proxy
                 .ech_opts
                 .as_ref()
                 .and_then(|e| e.query_server_name.as_deref())
                 .unwrap_or(sni_host);
-            let tls_config = match crate::ech::get_ech_config(query_name).await {
-                Some(ech_config) => {
-                    let provider = rustls::crypto::aws_lc_rs::default_provider();
-                    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
-                        .with_ech(ech_config.into())
-                        .context("build ECH TLS config")?;
-                    if proxy.skip_cert_verify {
-                        builder
-                            .dangerous()
-                            .with_custom_certificate_verifier(Arc::new(NoVerify))
-                            .with_no_client_auth()
-                    } else {
-                        let mut roots = rustls::RootCertStore::empty();
-                        roots.add_parsable_certificates(
-                            rustls_native_certs::load_native_certs().certs,
-                        );
-                        builder.with_root_certificates(roots).with_no_client_auth()
-                    }
-                }
-                None => {
-                    // DoH 失败：降级普通 TLS，标记未提供 ECH。
-                    crate::ech::set_last_status(crate::metrics::ECH_NOT_OFFERED);
-                    tracing::warn!(proxy = %proxy.name, "ECH config unavailable, plain TLS (SNI exposed)");
-                    plain_tls_config(proxy.skip_cert_verify)
-                }
-            };
-            let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config));
             let server_name = ServerName::try_from(sni_host.to_owned())
                 .context("parse servername for ECH TLS")?;
-            let tls_stream = match connector.connect(server_name, tcp).await {
-                Ok(s) => s,
-                Err(error) => {
-                    // ECH 被服务器拒绝时 rustls 握手直接失败（不静默降级）。
-                    crate::ech::set_last_status(crate::metrics::ECH_REJECTED);
-                    tracing::warn!(proxy = %proxy.name, %error, "ECH REJECTED: TLS handshake failed");
-                    return Err(error).context("ECH TLS handshake");
-                }
-            };
-            let ech_status = tls_stream.get_ref().1.ech_status();
-            let code = match ech_status {
-                rustls::client::EchStatus::Accepted => crate::metrics::ECH_ACCEPTED,
-                rustls::client::EchStatus::Rejected => crate::metrics::ECH_REJECTED,
-                _ => crate::metrics::ECH_NOT_OFFERED,
-            };
-            crate::ech::set_last_status(code);
-            match ech_status {
-                rustls::client::EchStatus::Accepted => {
-                    tracing::info!(proxy = %proxy.name, "ECH accepted, outer SNI encrypted");
-                }
-                rustls::client::EchStatus::Rejected => {
-                    tracing::warn!(proxy = %proxy.name, "ECH REJECTED by server, outer SNI in plaintext");
-                }
-                other => {
-                    tracing::warn!(proxy = %proxy.name, ?other, "ECH not accepted");
+
+            let ech_config = crate::ech::get_ech_config(query_name, false).await;
+            let mut tls_stream = None;
+            if let Some(cfg) = ech_config.clone() {
+                let connector =
+                    tokio_rustls::TlsConnector::from(Arc::new(ech_tls_config(proxy, cfg)?));
+                match connector.connect(server_name.clone(), tcp).await {
+                    Ok(s) => tls_stream = Some(s),
+                    Err(error) => {
+                        tracing::warn!(proxy = %proxy.name, %error, "ECH rejected, invalidating and refetching");
+                        crate::ech::invalidate(query_name).await;
+                        let old_raw = crate::ech::raw_of(query_name).await;
+                        let new_cfg = crate::ech::get_ech_config(query_name, true).await;
+                        let changed = match (&old_raw, &new_cfg) {
+                            (Some(old), Some(_)) => {
+                                crate::ech::raw_of(query_name).await.as_deref()
+                                    != Some(old.as_slice())
+                            }
+                            _ => true,
+                        };
+                        if changed && let Some(cfg2) = new_cfg {
+                            let tcp2 = TcpStream::connect((&*proxy.server, proxy.port))
+                                .await
+                                .context("tcp reconnect for ECH retry")?;
+                            tcp2.set_nodelay(true).ok();
+                            let connector2 = tokio_rustls::TlsConnector::from(Arc::new(
+                                ech_tls_config(proxy, cfg2)?,
+                            ));
+                            if let Ok(s) = connector2.connect(server_name.clone(), tcp2).await {
+                                tls_stream = Some(s);
+                            }
+                        }
+                        if tls_stream.is_none() {
+                            crate::ech::degrade(query_name).await;
+                            crate::ech::set_last_status(crate::metrics::ECH_REJECTED);
+                            tracing::warn!(proxy = %proxy.name, "ECH still rejected, bounded downgrade to plain TLS");
+                        }
+                    }
                 }
             }
-            let (ws, _) = tokio_tungstenite::client_async(request, tls_stream)
-                .await
-                .context("websocket over ECH TLS")?;
-            ws_to_io(ws, 16384)
+
+            if let Some(s) = tls_stream {
+                let ech_status = s.get_ref().1.ech_status();
+                let code = match ech_status {
+                    rustls::client::EchStatus::Accepted => crate::metrics::ECH_ACCEPTED,
+                    rustls::client::EchStatus::Rejected => crate::metrics::ECH_REJECTED,
+                    _ => crate::metrics::ECH_NOT_OFFERED,
+                };
+                crate::ech::set_last_status(code);
+                if matches!(ech_status, rustls::client::EchStatus::Accepted) {
+                    tracing::info!(proxy = %proxy.name, "ECH accepted, outer SNI encrypted");
+                }
+                let (ws, _) = tokio_tungstenite::client_async(request, s)
+                    .await
+                    .context("websocket over ECH TLS")?;
+                ws_to_io(ws, 16384)
+            } else {
+                // 降级：普通 TLS（SNI 明文），新 TCP。
+                let tcp3 = TcpStream::connect((&*proxy.server, proxy.port))
+                    .await
+                    .context("tcp reconnect for plain fallback")?;
+                tcp3.set_nodelay(true).ok();
+                let connector = if proxy.skip_cert_verify {
+                    Some(Connector::Rustls(Arc::new(plain_tls_config(true))))
+                } else {
+                    None
+                };
+                let (ws, _) = client_async_tls_with_config(request, tcp3, None, connector)
+                    .await
+                    .context("websocket plain fallback")?;
+                ws_to_io(ws, 16384)
+            }
         } else {
             let connector = if proxy.skip_cert_verify {
                 Some(Connector::Rustls(Arc::new(plain_tls_config(true))))
@@ -294,6 +308,24 @@ where
         let _ = pump_writer.shutdown().await;
     });
     (app, join)
+}
+
+/// 构建启用 ECH 的 TLS 配置。
+fn ech_tls_config(proxy: &Proxy, ech_config: rustls::client::EchConfig) -> Result<ClientConfig> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_ech(ech_config.into())
+        .context("build ECH TLS config")?;
+    Ok(if proxy.skip_cert_verify {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerify))
+            .with_no_client_auth()
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        builder.with_root_certificates(roots).with_no_client_auth()
+    })
 }
 
 /// 普通 TLS 配置（不启用 ECH）。

@@ -1,7 +1,8 @@
-//! ECH（Encrypted Client Hello）支持：DoH 查询 + 缓存 + rustls 集成。
+//! ECH（Encrypted Client Hello）支持：DoH 查询 + 缓存 + 拒绝后重拉/有界降级 + 自动恢复。
 //!
-//! 防止 TLS SNI 明文泄露。CF 站点的 ECH 公钥通过 DNS HTTPS 记录发布，
-//! 客户端启动时预取、定期刷新、查询失败时降级为普通 TLS。
+//! 防止 TLS SNI 明文泄露。CF 站点的 ECH 公钥通过 DNS HTTPS 记录发布。
+//! 握手被拒绝时：使缓存失效并强制重拉；配置变化则用新配置重试；
+//! 仍被拒绝（或配置未变）则有界降级明文保连接，并在后续周期自动尝试恢复 ECH。
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -36,55 +37,120 @@ fn refresh_interval() -> Duration {
         .unwrap_or(Duration::from_secs(300))
 }
 
-/// 缓存条目：ECH config + 获取时间。
+/// 拒绝后强制重拉的冷却间隔，防止 DoH 风暴。
+const REFETCH_COOLDOWN: Duration = Duration::from_secs(10);
+
+/// 缓存条目：原始 ECH 字节（供比较）+ 解析后的 config + 获取时间。
 struct CacheEntry {
+    raw: Vec<u8>,
     config: EchConfig,
     fetched_at: Instant,
 }
 
-/// 全局 ECH 缓存（按 query_server_name 分键）。
-static ECH_CACHE: Mutex<Option<Vec<(String, CacheEntry)>>> = Mutex::const_new(None);
+/// 单域名状态：缓存 + 降级截止 + 上次重拉时间。
+#[derive(Default)]
+struct DomainState {
+    cache: Option<CacheEntry>,
+    degraded_until: Option<Instant>,
+    last_refetch: Option<Instant>,
+}
 
-/// 获取指定域名的 ECH config（缓存优先，过期则刷新）。
-/// 返回 None 表示 DoH 查询失败，调用方应降级为普通 TLS。
-pub async fn get_ech_config(query_name: &str) -> Option<EchConfig> {
-    let mut cache = ECH_CACHE.lock().await;
-    let entries = cache.get_or_insert_with(Vec::new);
+/// 全局 ECH 状态（按 query_server_name 分键）。
+static ECH_STATE: Mutex<Option<Vec<(String, DomainState)>>> = Mutex::const_new(None);
 
-    // 查缓存
-    if let Some((_, entry)) = entries.iter().find(|(name, _)| name == query_name)
-        && entry.fetched_at.elapsed() < refresh_interval()
+/// 使指定域名的缓存失效（握手被拒绝时调用），下次获取强制重拉。
+pub async fn invalidate(query_name: &str) {
+    let mut guard = ECH_STATE.lock().await;
+    if let Some(entries) = guard.as_mut()
+        && let Some((_, st)) = entries.iter_mut().find(|(n, _)| n == query_name)
     {
-        return Some(entry.config.clone());
+        st.cache = None;
+    }
+}
+
+/// 获取指定域名的 ECH config。
+/// `force` 为 true 时绕过缓存强制重拉（受冷却限制）。
+/// 返回 None 表示应降级为普通 TLS（DoH 失败或处于降级窗口）。
+pub async fn get_ech_config(query_name: &str, force: bool) -> Option<EchConfig> {
+    let mut guard = ECH_STATE.lock().await;
+    let entries = guard.get_or_insert_with(Vec::new);
+    if !entries.iter().any(|(n, _)| n == query_name) {
+        entries.push((query_name.to_owned(), DomainState::default()));
+    }
+    let st = entries
+        .iter_mut()
+        .find(|(n, _)| n == query_name)
+        .map(|(_, s)| s)
+        .expect("entry inserted above");
+
+    let now = Instant::now();
+
+    // 降级窗口内：直接明文（不尝试 ECH），窗口过期后自动恢复尝试。
+    if let Some(until) = st.degraded_until {
+        if now < until {
+            return None;
+        }
+        st.degraded_until = None;
     }
 
-    // DoH 查询
+    // 缓存有效且非强制：直接返回。
+    if !force
+        && let Some(c) = &st.cache
+        && c.fetched_at.elapsed() < refresh_interval()
+    {
+        return Some(c.config.clone());
+    }
+
+    // 强制重拉受冷却限制；冷却内返回旧缓存（若有）。
+    if force
+        && let Some(last) = st.last_refetch
+        && last.elapsed() < REFETCH_COOLDOWN
+    {
+        return st.cache.as_ref().map(|c| c.config.clone());
+    }
+    if force {
+        st.last_refetch = Some(now);
+    }
+
     match fetch_ech_config(query_name).await {
-        Ok(config) => {
-            entries.retain(|(name, _)| name != query_name);
-            entries.push((
-                query_name.to_owned(),
-                CacheEntry {
-                    config: config.clone(),
-                    fetched_at: Instant::now(),
-                },
-            ));
+        Ok((raw, config)) => {
+            st.cache = Some(CacheEntry {
+                raw,
+                config: config.clone(),
+                fetched_at: now,
+            });
             tracing::info!(query_name, "ECH config fetched");
             Some(config)
         }
         Err(error) => {
             tracing::warn!(query_name, error = ?error, "ECH DoH fetch failed, falling back to plain TLS");
-            // 过期缓存仍可用（降级优于无 ECH）
-            entries
-                .iter()
-                .find(|(name, _)| name == query_name)
-                .map(|(_, entry)| entry.config.clone())
+            st.cache.as_ref().map(|c| c.config.clone())
         }
     }
 }
 
-/// DoH 查询 HTTPS 记录，提取 ech 参数，构建 EchConfig。
-async fn fetch_ech_config(query_name: &str) -> Result<EchConfig> {
+/// 返回当前缓存的原始 ECH 字节（供重拉后比较配置是否变化）。
+pub async fn raw_of(query_name: &str) -> Option<Vec<u8>> {
+    let guard = ECH_STATE.lock().await;
+    guard
+        .as_ref()
+        .and_then(|e| e.iter().find(|(n, _)| n == query_name))
+        .and_then(|(_, s)| s.cache.as_ref())
+        .map(|c| c.raw.clone())
+}
+
+/// 进入有界降级窗口：期间明文保连接，窗口过期后自动恢复尝试 ECH。
+pub async fn degrade(query_name: &str) {
+    let mut guard = ECH_STATE.lock().await;
+    if let Some(entries) = guard.as_mut()
+        && let Some((_, st)) = entries.iter_mut().find(|(n, _)| n == query_name)
+    {
+        st.degraded_until = Some(Instant::now() + refresh_interval());
+    }
+}
+
+/// DoH 查询 HTTPS 记录，提取 ech 参数，返回 (原始字节, EchConfig)。
+async fn fetch_ech_config(query_name: &str) -> Result<(Vec<u8>, EchConfig)> {
     // 测试覆盖：MCLOUD_DOH_OVERRIDE 指向本地 DoH（用于模拟 ECH Rejected）。
     let base = std::env::var("MCLOUD_DOH_OVERRIDE")
         .unwrap_or_else(|_| "https://dns.alidns.com/resolve".to_owned());
@@ -101,18 +167,18 @@ async fn fetch_ech_config(query_name: &str) -> Result<EchConfig> {
 
     for answer in answers {
         let data = answer.get("data").and_then(|d| d.as_str()).unwrap_or("");
-        // 提取 ech="..." 参数
         if let Some(start) = data.find("ech=\"") {
             let rest = &data[start + 5..];
             if let Some(end) = rest.find('"') {
-                let b64 = &rest[..end];
                 let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b64)
+                    .decode(&rest[..end])
                     .context("decode ech base64")?;
-                let config_list = EchConfigListBytes::from(bytes);
-                let config =
-                    EchConfig::new(config_list, ALL_SUPPORTED_SUITES).context("build EchConfig")?;
-                return Ok(config);
+                let config = EchConfig::new(
+                    EchConfigListBytes::from(bytes.clone()),
+                    ALL_SUPPORTED_SUITES,
+                )
+                .context("build EchConfig")?;
+                return Ok((bytes, config));
             }
         }
     }
