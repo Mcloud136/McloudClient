@@ -58,6 +58,8 @@ public sealed partial class MainWindow : Window
             {
                 "proxy" => typeof(ProxyPage),
                 "account" => App.Session.IsAuthenticated ? typeof(AccountPage) : typeof(LoginPage),
+                "subscribe" => typeof(SubscriptionPage),
+                "shop" => typeof(ShopPage),
                 _ => null,
             };
             if (pageType != null && ContentFrame.CurrentSourcePageType != pageType)

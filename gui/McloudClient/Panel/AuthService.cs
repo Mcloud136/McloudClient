@@ -1,4 +1,5 @@
 using System.Text.Json;
+using McloudClient.Core;
 
 namespace McloudClient.Panel;
 
@@ -10,9 +11,12 @@ namespace McloudClient.Panel;
 public sealed class AuthService : IDisposable
 {
     private readonly PanelClient _client = new();
+    private readonly ShopService _shop;
     private AuthSession? _session;
     private readonly SemaphoreSlim _reloginLock = new(1, 1);
     private int _silentReloginUsed; // 会话级配额：进程生命周期内最多 1 次
+
+    public AuthService() => _shop = new ShopService(_client);
 
     /// <summary>当前是否已认证。</summary>
     public bool IsAuthenticated => _session != null;
@@ -144,6 +148,49 @@ public sealed class AuthService : IDisposable
             AliveIp = s.TryGetProperty("alive_ip", out var ai) && ai.ValueKind == JsonValueKind.Number ? ai.GetInt32() : 0,
         };
     }
+
+    /// <summary>订阅同步（G2b）。未登录抛 Expired。</summary>
+    public async Task<SubscriptionSyncResult> SyncSubscriptionAsync(IpcClient ipc, CancellationToken ct = default)
+    {
+        var auth = RequireAuth();
+        using var sync = new SubscriptionSync(_client, ipc);
+        return await sync.SyncAsync(auth, ct);
+    }
+
+    /// <summary>商店：在售套餐。</summary>
+    public Task<IReadOnlyList<PlanView>> FetchPlansAsync(CancellationToken ct = default)
+        => _shop.FetchPlansAsync(RequireAuth(), ct);
+
+    /// <summary>商店：支付方式。</summary>
+    public Task<IReadOnlyList<PaymentMethodView>> FetchPaymentMethodsAsync(CancellationToken ct = default)
+        => _shop.FetchPaymentMethodsAsync(RequireAuth(), ct);
+
+    /// <summary>商店：校验优惠券。</summary>
+    public Task<bool> CheckCouponAsync(string code, int planId, CancellationToken ct = default)
+        => _shop.CheckCouponAsync(RequireAuth(), code, planId, ct);
+
+    /// <summary>商店：下单。</summary>
+    public Task<string> CreateOrderAsync(int planId, string period, string? couponCode, CancellationToken ct = default)
+        => _shop.CreateOrderAsync(RequireAuth(), planId, period, couponCode, ct);
+
+    /// <summary>商店：订单详情（轮询用）。</summary>
+    public Task<OrderView> FetchOrderAsync(string tradeNo, CancellationToken ct = default)
+        => _shop.FetchOrderAsync(RequireAuth(), tradeNo, ct);
+
+    /// <summary>商店：收银台。</summary>
+    public Task<CheckoutResult> CheckoutAsync(string tradeNo, int? method, CancellationToken ct = default)
+        => _shop.CheckoutAsync(RequireAuth(), tradeNo, method, ct);
+
+    /// <summary>商店：取消订单。</summary>
+    public Task CancelOrderAsync(string tradeNo, CancellationToken ct = default)
+        => _shop.CancelOrderAsync(RequireAuth(), tradeNo, ct);
+
+    /// <summary>商店：订单列表。</summary>
+    public Task<IReadOnlyList<OrderView>> FetchOrdersAsync(CancellationToken ct = default)
+        => _shop.FetchOrdersAsync(RequireAuth(), ct);
+
+    private string RequireAuth() =>
+        _session?.AuthData ?? throw new PanelException(new PanelError(PanelErrorCategory.Expired, "未登录"));
 
     public void Dispose()
     {

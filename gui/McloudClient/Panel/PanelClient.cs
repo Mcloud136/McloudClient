@@ -30,6 +30,7 @@ public sealed class PanelClient : IDisposable
     /// <summary>
     /// 发送加密请求。返回解密后的 JSON 字符串。
     /// 失败抛 PanelException（含分类）。GET 幂等请求自动退避重试；POST 不重试。
+    /// GET 带参时 bodyObj 序列化为 JSON 经 ?q= 加密透传（中间件 ctx.query.q 机制）。
     /// </summary>
     public async Task<string> RequestAsync(string method, string pathname, object? bodyObj, string? auth, CancellationToken ct = default)
     {
@@ -80,13 +81,23 @@ public sealed class PanelClient : IDisposable
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(RequestTimeout);
 
-        // body 加密与 x-salt 必须用同一 IV（中间件用 x-salt 解密 body）。
+        // body/query 加密与 x-salt 必须用同一 IV（中间件用 x-salt 解密）。
+        // GET 带参：JSON 经 ?q= 加密透传（中间件 ctx.query.q 机制）；POST：body 加密。
         string ivB64;
         string? cipherB64 = null;
+        string? queryParam = null;
         if (bodyObj != null)
         {
             var json = JsonSerializer.Serialize(bodyObj);
-            (cipherB64, ivB64) = PanelCrypto.EncryptBody(json);
+            if (method.Equals("GET", StringComparison.OrdinalIgnoreCase))
+            {
+                ivB64 = PanelCrypto.NewIvB64();
+                queryParam = PanelCrypto.EncryptQuery(json, ivB64);
+            }
+            else
+            {
+                (cipherB64, ivB64) = PanelCrypto.EncryptBody(json);
+            }
         }
         else
         {
@@ -94,6 +105,8 @@ public sealed class PanelClient : IDisposable
         }
 
         var hashedPath = PanelCrypto.HashPath(pathname);
+        if (queryParam != null)
+            hashedPath += "?q=" + Uri.EscapeDataString(queryParam);
         using var req = new HttpRequestMessage(
             method.Equals("POST", StringComparison.OrdinalIgnoreCase) ? HttpMethod.Post : HttpMethod.Get,
             AppConfig.SiteBaseUrl + hashedPath);

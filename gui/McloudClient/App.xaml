@@ -10,6 +10,9 @@
             </ResourceDictionary.MergedDictionaries>
             <views:InverseBoolConverter x:Key="InverseBool"/>
             <views:StringToBrushConverter x:Key="StringToBrush"/>
+            <views:BytesToImageConverter x:Key="BytesToImage"/>
+            <views:BoolToVisibilityConverter x:Key="BoolToVisibility"/>
+            <views:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility"/>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

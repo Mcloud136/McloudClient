@@ -16,7 +16,7 @@ public enum SessionState
 /// <summary>
 /// App 级会话协调者（v4 §3.2 / 审查 A2）。
 /// 持有 AuthService；启动读凭据库→决定初始页；状态迁移；导航同步。
-/// 未登录态与数据面解耦（审查 E7）：代理页/托盘全可用，登录仅驱动账户页。
+/// 纯 QQ 式（v5）：未登录不可用代理；登录后订阅同步+商店经此协调。
 /// </summary>
 public sealed class SessionCoordinator : IDisposable
 {
@@ -139,6 +139,42 @@ public sealed class SessionCoordinator : IDisposable
         _lastError = null;
         State = SessionState.LoggedOut;
     }
+
+    /// <summary>订阅同步（G2b）。失败抛异常，由 ViewModel 展示；内核保留旧配置。</summary>
+    public Task<SubscriptionSyncResult> SyncSubscriptionAsync(IpcClient ipc, CancellationToken ct = default)
+        => _auth.SyncSubscriptionAsync(ipc, ct);
+
+    /// <summary>商店：在售套餐。</summary>
+    public Task<IReadOnlyList<PlanView>> FetchPlansAsync(CancellationToken ct = default)
+        => _auth.FetchPlansAsync(ct);
+
+    /// <summary>商店：支付方式。</summary>
+    public Task<IReadOnlyList<PaymentMethodView>> FetchPaymentMethodsAsync(CancellationToken ct = default)
+        => _auth.FetchPaymentMethodsAsync(ct);
+
+    /// <summary>商店：校验优惠券。</summary>
+    public Task<bool> CheckCouponAsync(string code, int planId, CancellationToken ct = default)
+        => _auth.CheckCouponAsync(code, planId, ct);
+
+    /// <summary>商店：下单。</summary>
+    public Task<string> CreateOrderAsync(int planId, string period, string? couponCode, CancellationToken ct = default)
+        => _auth.CreateOrderAsync(planId, period, couponCode, ct);
+
+    /// <summary>商店：订单详情（轮询用）。</summary>
+    public Task<OrderView> FetchOrderAsync(string tradeNo, CancellationToken ct = default)
+        => _auth.FetchOrderAsync(tradeNo, ct);
+
+    /// <summary>商店：收银台。</summary>
+    public Task<CheckoutResult> CheckoutAsync(string tradeNo, int? method, CancellationToken ct = default)
+        => _auth.CheckoutAsync(tradeNo, method, ct);
+
+    /// <summary>商店：取消订单。</summary>
+    public Task CancelOrderAsync(string tradeNo, CancellationToken ct = default)
+        => _auth.CancelOrderAsync(tradeNo, ct);
+
+    /// <summary>商店：订单列表。</summary>
+    public Task<IReadOnlyList<OrderView>> FetchOrdersAsync(CancellationToken ct = default)
+        => _auth.FetchOrdersAsync(ct);
 
     private void HandleAuthError(PanelError error)
     {

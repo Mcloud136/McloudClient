@@ -25,20 +25,20 @@ public sealed class IpcClient : IDisposable
     /// <summary>发送请求并等待响应，返回 result JSON。</summary>
     public async Task<JsonElement> RequestAsync(string method, object? parameters = null, CancellationToken ct = default)
     {
+        var paramsJson = JsonSerializer.Serialize(parameters ?? new { });
+        return await RequestRawAsync(method, paramsJson, ct);
+    }
+
+    /// <summary>发送请求（params 为原始 JSON 字符串，避免大对象二次序列化）。</summary>
+    public async Task<JsonElement> RequestRawAsync(string method, string paramsJson, CancellationToken ct = default)
+    {
         await _lock.WaitAsync(ct);
         try
         {
             await EnsureConnectedAsync(ct);
             var id = Interlocked.Increment(ref _nextId);
-            var request = new
-            {
-                type = "request",
-                v = Version,
-                id,
-                method,
-                @params = parameters ?? new { }
-            };
-            var json = JsonSerializer.SerializeToUtf8Bytes(request);
+            var json = Encoding.UTF8.GetBytes(
+                $"{{\"type\":\"request\",\"v\":{Version},\"id\":{id},\"method\":\"{method}\",\"params\":{paramsJson}}}");
             await WriteFrameAsync(json, ct);
             var response = await ReadFrameAsync(ct);
             using var doc = JsonDocument.Parse(response);

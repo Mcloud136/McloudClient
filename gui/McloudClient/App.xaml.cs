@@ -15,9 +15,24 @@ public partial class App : Application
     /// <summary>管道名（命令行 --pipe 解析，审查 B2）。</summary>
     public static string PipeName { get; private set; } = AppConfig.PipeName;
 
+    /// <summary>
+    /// 全进程共享的内核 IPC 客户端。内核管道为单连接模型（serve 一次只服务一条连接），
+    /// 故 GUI 所有页面/VM 必须复用同一实例；IpcClient 内部 SemaphoreSlim 串行化请求。
+    /// </summary>
+    public static IpcClient Ipc { get; private set; } = null!;
+
     public App()
     {
         InitializeComponent();
+        UnhandledException += (_, e) =>
+        {
+            var logDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "McloudClient", "logs");
+            Directory.CreateDirectory(logDir);
+            File.AppendAllText(Path.Combine(logDir, "gui-crash.log"),
+                $"{DateTimeOffset.Now:O} {e.Exception}\n\n");
+        };
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -30,6 +45,7 @@ public partial class App : Application
         }
 
         PipeName = AppConfig.ResolvePipeName(Environment.GetCommandLineArgs());
+        Ipc = new IpcClient($@"\\.\pipe\{PipeName}");
 
         // QQ 式：启动 = 小登录框（纯 QQ 式，未登录不可用代理）
         _window = new LoginWindow();

@@ -9,17 +9,23 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- 直接编译 Panel/Core 源码（不引用 WinUI 项目，避免 WindowsAppSDK 依赖） -->
     <Compile Include="../../gui/McloudClient/Panel/PanelError.cs" Link="Panel/PanelError.cs" />
     <Compile Include="../../gui/McloudClient/Core/AppConfig.cs" Link="Core/AppConfig.cs" />
+    <Compile Include="../../gui/McloudClient/Core/IpcClient.cs" Link="Core/IpcClient.cs" />
     <Compile Include="../../gui/McloudClient/Core/SessionStateMachine.cs" Link="Core/SessionStateMachine.cs" />
     <Compile Include="../../gui/McloudClient/Core/SessionCoordinator.cs" Link="Core/SessionCoordinator.cs" />
     <Compile Include="../../gui/McloudClient/Panel/PanelModels.cs" Link="Panel/PanelModels.cs" />
+    <Compile Include="../../gui/McloudClient/Panel/ShopModels.cs" Link="Panel/ShopModels.cs" />
     <Compile Include="../../gui/McloudClient/Panel/AuthService.cs" Link="Panel/AuthService.cs" />
     <Compile Include="../../gui/McloudClient/Panel/PanelClient.cs" Link="Panel/PanelClient.cs" />
     <Compile Include="../../gui/McloudClient/Panel/PanelCrypto.cs" Link="Panel/PanelCrypto.cs" />
     <Compile Include="../../gui/McloudClient/Panel/SecretStore.cs" Link="Panel/SecretStore.cs" />
+    <Compile Include="../../gui/McloudClient/Panel/ClashProfileConverter.cs" Link="Panel/ClashProfileConverter.cs" />
+    <Compile Include="../../gui/McloudClient/Panel/SubscriptionSync.cs" Link="Panel/SubscriptionSync.cs" />
+    <Compile Include="../../gui/McloudClient/Panel/ShopService.cs" Link="Panel/ShopService.cs" />
   </ItemGroup>
 </Project>

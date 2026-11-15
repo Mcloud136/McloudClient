@@ -73,4 +73,22 @@ public static class PanelCrypto
 
     /// <summary>生成随机 12B IV 的 base64（GET 请求无 body 时用）。</summary>
     public static string NewIvB64() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
+
+    /// <summary>
+    /// 加密 GET query：AES-128-GCM(JSON) → base64，中间件经 ?q= 透传解密。
+    /// 必须与 x-salt 使用同一 IV（与 body 加密同约束）。
+    /// </summary>
+    public static string EncryptQuery(string json, string ivB64)
+    {
+        var iv = Convert.FromBase64String(ivB64);
+        var plain = Encoding.UTF8.GetBytes(json);
+        var cipher = new byte[plain.Length];
+        var tag = new byte[16];
+        using var aes = new AesGcm(Key, 16);
+        aes.Encrypt(iv, plain, cipher, tag);
+        var combined = new byte[cipher.Length + 16];
+        cipher.CopyTo(combined, 0);
+        tag.CopyTo(combined, cipher.Length);
+        return Convert.ToBase64String(combined);
+    }
 }
