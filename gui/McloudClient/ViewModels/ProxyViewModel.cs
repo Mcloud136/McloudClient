@@ -9,12 +9,16 @@ namespace McloudClient.ViewModels;
 public partial class ProxyViewModel : ObservableObject
 {
     private readonly IpcClient _ipc;
+    private readonly SessionCoordinator _session;
 
     [ObservableProperty] private string _status = "连接中...";
     [ObservableProperty] private string _metrics = "";
     [ObservableProperty] private bool _isProbing;
     [ObservableProperty] private string _logText = "";
     [ObservableProperty] private string _diagnosticsText = "";
+    [ObservableProperty] private string _subscriptionText = "";
+    [ObservableProperty] private bool _isSyncing;
+    [ObservableProperty] private string _syncStatus = "";
 
     private string _echStatus = "未检测";
     public string EchStatus
@@ -33,10 +37,53 @@ public partial class ProxyViewModel : ObservableObject
     public ObservableCollection<NodeView> Nodes { get; } = [];
     public ObservableCollection<string> Rules { get; } = [];
 
-    public ProxyViewModel(IpcClient ipc)
+    public ProxyViewModel(IpcClient ipc, SessionCoordinator session, Microsoft.UI.Dispatching.DispatcherQueue? dispatcher = null)
     {
         _ipc = ipc;
+        _session = session;
+        _session.SyncStateChanged += () =>
+        {
+            // 同步状态从后台线程触发，marshal 回 UI 线程再更新绑定属性。
+            if (dispatcher is { } dq && !dq.HasThreadAccess)
+                dq.TryEnqueue(OnSyncChanged);
+            else
+                OnSyncChanged();
+        };
+        OnSyncChanged();
     }
+
+    private void OnSyncChanged()
+    {
+        IsSyncing = _session.IsSyncing;
+        if (_session.IsSyncing)
+        {
+            SyncStatus = "订阅同步中...";
+            return;
+        }
+        if (_session.SyncError is { } err)
+        {
+            SyncStatus = $"同步失败: {err}";
+            return;
+        }
+        if (_session.LastSync is { } s)
+        {
+            var traffic = s.UserInfo is { } u
+                ? $" | 已用 {Fmt(u.Upload + u.Download)} / {Fmt(u.Total)}"
+                : "";
+            var expiry = s.UserInfo?.Expire is { } e and > 0
+                ? $" | 到期 {DateTimeOffset.FromUnixTimeSeconds(e).LocalDateTime:yyyy-MM-dd}"
+                : "";
+            SubscriptionText = $"{s.ProxyCount} 节点 · {s.GroupCount} 组 · {s.RuleCount} 规则{traffic}{expiry}";
+            SyncStatus = $"上次同步 {s.SyncedAt.LocalDateTime:HH:mm:ss}";
+        }
+        else
+        {
+            SyncStatus = "尚未同步";
+        }
+    }
+
+    [RelayCommand]
+    private async Task UpdateSubscriptionAsync() => await _session.SyncNowAsync();
 
     public async Task RefreshAsync()
     {

@@ -131,6 +131,7 @@ public sealed class TrayService : IDisposable
     {
         SystemProxy.Disable();
         RemoveIcon();
+        App.ShutdownKernel();
         Environment.Exit(0);
     }
 

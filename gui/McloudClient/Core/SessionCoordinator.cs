@@ -25,9 +25,26 @@ public sealed class SessionCoordinator : IDisposable
     private AccountView? _cachedAccount;
     private string? _lastError;
     private static Mutex? _singleInstanceMutex;
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private bool _autoSynced;
 
     /// <summary>状态变更事件（UI 订阅）。</summary>
     public event Action<SessionState>? StateChanged;
+
+    /// <summary>订阅同步状态变更（代理页订阅）。</summary>
+    public event Action? SyncStateChanged;
+
+    /// <summary>最近一次订阅同步结果（代理页显示流量/到期/节点数）。</summary>
+    public SubscriptionSyncResult? LastSync { get; private set; }
+
+    /// <summary>订阅同步进行中。</summary>
+    public bool IsSyncing { get; private set; }
+
+    /// <summary>订阅同步错误（可空）。</summary>
+    public string? SyncError { get; private set; }
+
+    /// <summary>内核 IPC 客户端（App 启动时注入；解耦 WinUI 依赖便于离线测试）。</summary>
+    public IpcClient? Ipc { get; set; }
 
     public SessionState State
     {
@@ -37,6 +54,12 @@ public sealed class SessionCoordinator : IDisposable
             if (_state == value) return;
             _state = value;
             StateChanged?.Invoke(value);
+            // 登录成功后后台自动同步订阅（仅首次，避免重复）。
+            if (value == SessionState.Authenticated && !_autoSynced)
+            {
+                _autoSynced = true;
+                _ = Task.Run(() => SyncNowAsync());
+            }
         }
     }
 
@@ -137,12 +160,44 @@ public sealed class SessionCoordinator : IDisposable
         _auth.Logout();
         _cachedAccount = null;
         _lastError = null;
+        _autoSynced = false;
+        LastSync = null;
+        SyncError = null;
         State = SessionState.LoggedOut;
     }
 
     /// <summary>订阅同步（G2b）。失败抛异常，由 ViewModel 展示；内核保留旧配置。</summary>
     public Task<SubscriptionSyncResult> SyncSubscriptionAsync(IpcClient ipc, CancellationToken ct = default)
         => _auth.SyncSubscriptionAsync(ipc, ct);
+
+    /// <summary>
+    /// 立即同步订阅（登录后台自动调用 / 代理页"更新订阅"按钮）。
+    /// 管理 IsSyncing/LastSync/SyncError 状态并通知 UI；并发去重。
+    /// </summary>
+    public async Task SyncNowAsync(CancellationToken ct = default)
+    {
+        if (!IsAuthenticated || Ipc is not { } ipc) return;
+        if (!await _syncGate.WaitAsync(0, ct)) return; // 已有同步在跑
+        IsSyncing = true;
+        SyncError = null;
+        SyncStateChanged?.Invoke();
+        try
+        {
+            LastSync = await _auth.SyncSubscriptionAsync(ipc, ct);
+        }
+        catch (PanelException ex) { SyncError = ex.Error.Message; }
+        catch (IpcException ex) { SyncError = $"内核注入失败: {ex.Message}"; }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            SyncError = "网络连接失败，请检查网络后重试";
+        }
+        finally
+        {
+            IsSyncing = false;
+            _syncGate.Release();
+            SyncStateChanged?.Invoke();
+        }
+    }
 
     /// <summary>商店：在售套餐。</summary>
     public Task<IReadOnlyList<PlanView>> FetchPlansAsync(CancellationToken ct = default)

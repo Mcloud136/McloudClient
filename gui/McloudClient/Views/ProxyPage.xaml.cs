@@ -12,7 +12,7 @@ public sealed partial class ProxyPage : Page
 
     public ProxyPage()
     {
-        ViewModel = new ProxyViewModel(App.Ipc);
+        ViewModel = new ProxyViewModel(App.Ipc, App.Session, DispatcherQueue);
         InitializeComponent();
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _timer.Tick += async (_, _) => await ViewModel.RefreshAsync();

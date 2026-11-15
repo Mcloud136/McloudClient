@@ -52,15 +52,20 @@ public sealed partial class MainWindow : Window
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
+        // 左下角内置设置按钮 = 客户端设置菜单（测速地址/规则编辑）。
+        if (args.IsSettingsSelected)
+        {
+            if (ContentFrame.CurrentSourcePageType != typeof(SettingsPage))
+                ContentFrame.Navigate(typeof(SettingsPage));
+            return;
+        }
         if (args.SelectedItem is NavigationViewItem item && item.Tag is string tag)
         {
             var pageType = tag switch
             {
                 "proxy" => typeof(ProxyPage),
                 "account" => App.Session.IsAuthenticated ? typeof(AccountPage) : typeof(LoginPage),
-                "subscribe" => typeof(SubscriptionPage),
                 "shop" => typeof(ShopPage),
-                "settings" => typeof(SettingsPage),
                 _ => null,
             };
             if (pageType != null && ContentFrame.CurrentSourcePageType != pageType)

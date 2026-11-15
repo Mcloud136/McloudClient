@@ -15,6 +15,7 @@ public sealed class IpcClient : IDisposable
     private const int MaxInFlight = 64;
     private const ushort Version = 1;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(8);
 
     private readonly string _pipeName;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
@@ -93,9 +94,8 @@ public sealed class IpcClient : IDisposable
             var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
             try
             {
-                // 内核高负载（健康检查并发首探）时 accept 调度可能延迟数秒，
-                // 连接超时与请求超时对齐，避免误判内核死亡。
-                await pipe.ConnectAsync((int)RequestTimeout.TotalMilliseconds, ct);
+                // 连接超时独立于请求超时：内核由 GUI 自动拉起，就绪后应快速接受连接。
+                await pipe.ConnectAsync((int)ConnectTimeout.TotalMilliseconds, ct);
                 var readerCts = new CancellationTokenSource();
                 var readerTask = ReadResponsesAsync(pipe, readerCts.Token);
                 lock (_sync)
@@ -105,6 +105,16 @@ public sealed class IpcClient : IDisposable
                     _readerTask = readerTask;
                 }
                 return pipe;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                pipe.Dispose();
+                throw new IpcException("内核未运行或无响应，请重启客户端");
+            }
+            catch (TimeoutException)
+            {
+                pipe.Dispose();
+                throw new IpcException("内核未运行或无响应，请重启客户端");
             }
             catch
             {

@@ -8,9 +8,7 @@
         <NavigationView.MenuItems>
             <NavigationViewItem Content="代理" Tag="proxy"/>
             <NavigationViewItem Content="账户" Tag="account"/>
-            <NavigationViewItem Content="订阅" Tag="subscribe"/>
             <NavigationViewItem Content="商店" Tag="shop"/>
-            <NavigationViewItem Content="设置" Tag="settings"/>
         </NavigationView.MenuItems>
         <Frame x:Name="ContentFrame"/>
     </NavigationView>
