@@ -9,8 +9,9 @@
 > | G2-内核 apply_profile + --managed | ✅ 完成 | ee56578；cargo 全绿 |
 > | G2a 登录+凭据存储 | ✅ 完成并验收 | 5966d0c/5aa6a86；48 测试 + 4B 实机 6/6（evidence/g2a/acceptance.md） |
 > | G2a 后 UX 修订 | ✅ 完成 | 583c9fb 纯 QQ 式两段窗口+双窗口/托盘判重修复；221725b 登出仅清本地 |
-> | G2b 订阅同步 | ⏳ 待实施 | AccountPage 展示已随 G2a 落地；剩订阅拉取→YAML 解析→apply_profile 注入 |
-> | G2c 商店+二维码 | ⏳ 待实施 | QRCoder PngByteQRCode（§8 已核实） |
+> | G2b 订阅同步 | ✅ 完成 | 577540a；实机同步 42 节点/6 组/11 规则注入；用户测速地址覆盖订阅 url |
+> | G2c 商店+二维码 | ✅ 完成 | 577540a；实机 6 套餐+订单历史+二维码渲染 |
+> | G2d C+B 并发+设置页 | ✅ 内核级验证 | 2026-11-15；A/B/C/C+B 实机对比+https 测速地址（默认 https://1.1.1.1/cdn-cgi/trace）+设置页热下发；GUI 级待用户手动确认（沙箱孤儿管道限制，见 benchmark-results/2026-11-15-pipe-concurrency.md） |
 >
 > 注意：纯 QQ 式下**未登录不可用代理**，G2b 的订阅同步只能在登录成功后触发。
 

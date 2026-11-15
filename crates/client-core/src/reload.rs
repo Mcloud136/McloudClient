@@ -102,6 +102,7 @@ async fn reload_once(
     geo: &Arc<GeoData>,
     last_hash: u64,
 ) -> Result<Option<u64>> {
+    let _config_change = context.lock_config_change().await;
     let bytes = fetch(&spec.source).await?;
     let hash = hash_bytes(&bytes);
     if hash == last_hash {

@@ -29,6 +29,7 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use futures::future::join_all;
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::{
@@ -82,6 +83,7 @@ impl KernelHandler {
     }
 
     async fn reload(&self) -> Result<Value, IpcError> {
+        let _config_change = self.context.lock_config_change().await;
         let source = self.source.load();
         let bytes = reload::fetch(&source)
             .await
@@ -102,6 +104,7 @@ impl KernelHandler {
     }
 
     async fn apply_profile(&self, params: Value) -> Result<Value, IpcError> {
+        let _config_change = self.context.lock_config_change().await;
         let profile_value = params.get("profile").ok_or_else(|| IpcError::Remote {
             code: ERR_INVALID_PARAMS.to_owned(),
             message: "missing 'profile' field".to_owned(),
@@ -117,14 +120,42 @@ impl KernelHandler {
             }
         })?;
         let rules = router.rule_count();
-        // 先写托管文件，再替换路由器，最后更新 source。
+        // 先写临时文件并落盘，再替换路由器，最后原子发布托管文件与 source。
+        // 避免进程在写文件中途退出时，定时 reload 读到半份 JSON。
         if let Some(parent) = self.managed_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|error| IpcError::Remote {
+                    code: "write_failed".to_owned(),
+                    message: format!("create profile directory: {error}"),
+                })?;
         }
-        std::fs::write(&self.managed_path, &bytes).map_err(|error| IpcError::Remote {
+        let temp_path = self.managed_path.with_extension("json.tmp");
+        // Windows 的 FlushFileBuffers 要求写权限：必须以写句柄打开后 sync_all。
+        let mut file =
+            tokio::fs::File::create(&temp_path)
+                .await
+                .map_err(|error| IpcError::Remote {
+                    code: "write_failed".to_owned(),
+                    message: format!("create temporary profile: {error}"),
+                })?;
+        file.write_all(&bytes)
+            .await
+            .map_err(|error| IpcError::Remote {
+                code: "write_failed".to_owned(),
+                message: format!("write temporary profile: {error}"),
+            })?;
+        file.sync_all().await.map_err(|error| IpcError::Remote {
             code: "write_failed".to_owned(),
-            message: format!("write managed profile: {error}"),
+            message: format!("sync temporary profile: {error}"),
         })?;
+        drop(file);
+        tokio::fs::rename(&temp_path, &self.managed_path)
+            .await
+            .map_err(|error| IpcError::Remote {
+                code: "write_failed".to_owned(),
+                message: format!("publish managed profile: {error}"),
+            })?;
         self.context.replace_router(router);
         self.source
             .store(Arc::new(reload::Source::File(self.managed_path.clone())));

@@ -43,10 +43,11 @@ public partial class ProxyViewModel : ObservableObject
         {
             var (metrics, nodes, rules) = await Task.Run(async () =>
             {
-                var m = await _ipc.RequestAsync("metrics").ConfigureAwait(false);
-                var n = await _ipc.RequestAsync("nodes").ConfigureAwait(false);
-                var r = await _ipc.RequestAsync("get_rules").ConfigureAwait(false);
-                return (m, n, r);
+                var mTask = _ipc.RequestAsync("metrics");
+                var nTask = _ipc.RequestAsync("nodes");
+                var rTask = _ipc.RequestAsync("get_rules");
+                await Task.WhenAll(mTask, nTask, rTask).ConfigureAwait(false);
+                return (mTask.Result, nTask.Result, rTask.Result);
             });
 
             var mv = metrics.Deserialize<MetricsView>()!;

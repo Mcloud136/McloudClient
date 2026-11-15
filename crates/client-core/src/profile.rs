@@ -85,7 +85,7 @@ pub struct ProxyGroup {
     pub kind: String,
     #[serde(default)]
     pub proxies: Vec<String>,
-    /// 健康检查地址（`url-test` / `fallback` 使用；仅支持 `http://`）。
+    /// 健康检查地址（`url-test` / `fallback` 使用；支持 `http://` 与 `https://`）。
     #[serde(default)]
     pub url: Option<String>,
     /// 健康检查间隔（秒），缺省 300。

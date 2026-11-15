@@ -56,10 +56,15 @@ public sealed class SubscriptionSync : IDisposable
             // 3. YAML → 内核 profile JSON
             var conversion = await ClashProfileConverter.ConvertAsync(yaml, RulesDir, ct);
 
+            // 3.5 用户测速地址优先于订阅自带 url（设置页可改）
+            var profileNode = System.Text.Json.Nodes.JsonNode.Parse(conversion.ProfileJson)
+                ?? throw new PanelException(new PanelError(PanelErrorCategory.Server, "订阅转换结果为空"));
+            UserSettings.OverrideProbeUrl((System.Text.Json.Nodes.JsonObject)profileNode, UserSettings.Load().ProbeUrl);
+
             // 4. IPC apply_profile（内核先构建后替换，失败保留旧配置）
             // 用原始 JSON 字节构造请求，避免 JsonElement 二次序列化
             var applyResult = await _ipc.RequestRawAsync("apply_profile",
-                "{\"profile\":" + System.Text.Encoding.UTF8.GetString(conversion.ProfileJson) + "}", ct);
+                "{\"profile\":" + profileNode.ToJsonString() + "}", ct);
             var version = applyResult.GetProperty("version").GetInt32();
 
             return new SubscriptionSyncResult

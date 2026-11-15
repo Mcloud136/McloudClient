@@ -1,10 +1,10 @@
 //! 策略组健康检查。
 //!
-//! 对 `url-test` / `fallback` 组的每个成员，经该节点发起一次明文 HTTP
+//! 对 `url-test` / `fallback` 组的每个成员，经该节点发起一次 HTTP
 //! 请求并计时，把结果写入 [`Router`] 的健康表，供路由时选择。
 //!
-//! 只支持 `http://`：`https://` 需要额外的 TLS 栈与证书校验，而标准
-//! 探测地址（`generate_204`）本身就是明文的。
+//! 支持 `http://` 与 `https://`：https 经节点隧道做标准 TLS 校验
+//! （系统根证书库，SNI 取探测地址 host），与出站共用 aws-lc provider。
 
 use std::{
     sync::Arc,
@@ -12,7 +12,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     task::JoinHandle,
     time::{interval, timeout},
 };
@@ -35,6 +35,7 @@ const DEFAULT_INTERVAL_SECS: u64 = 300;
 /// 探测目标。
 #[derive(Debug, Clone)]
 struct Endpoint {
+    https: bool,
     host: String,
     port: u16,
     path: String,
@@ -42,7 +43,10 @@ struct Endpoint {
 
 impl Endpoint {
     fn parse(url: &str) -> Option<Self> {
-        let rest = url.strip_prefix("http://")?;
+        let (https, rest) = match url.strip_prefix("https://") {
+            Some(rest) => (true, rest),
+            None => (false, url.strip_prefix("http://")?),
+        };
         let (authority, path) = match rest.split_once('/') {
             Some((authority, tail)) => (authority, format!("/{tail}")),
             None => (rest, String::from("/")),
@@ -50,14 +54,20 @@ impl Endpoint {
         if authority.is_empty() {
             return None;
         }
+        let default_port = if https { 443 } else { 80 };
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) => (host.to_owned(), port.parse().ok()?),
-            None => (authority.to_owned(), 80),
+            None => (authority.to_owned(), default_port),
         };
         if host.is_empty() {
             return None;
         }
-        Some(Self { host, port, path })
+        Some(Self {
+            https,
+            host,
+            port,
+            path,
+        })
     }
 }
 
@@ -119,26 +129,16 @@ async fn probe(proxy: &Proxy, endpoint: &Endpoint) -> Option<u32> {
         port: endpoint.port,
     };
     let started = Instant::now();
-    let Ok(Ok((mut stream, pumps))) =
+    let Ok(Ok((stream, pumps))) =
         timeout(PROBE_TIMEOUT, outbound::connect_proxy(proxy, &target)).await
     else {
         return None;
     };
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: client-core-health\r\nConnection: close\r\n\r\n",
-        endpoint.path, endpoint.host
-    );
-    let responded = async {
-        stream.write_all(request.as_bytes()).await.ok()?;
-        stream.flush().await.ok()?;
-        let mut buffer = [0u8; 32];
-        let read = timeout(PROBE_TIMEOUT, stream.read(&mut buffer))
-            .await
-            .ok()?
-            .ok()?;
-        (read > 0).then_some(())
-    }
-    .await;
+    let responded = if endpoint.https {
+        https_request(stream, endpoint).await
+    } else {
+        http_request(stream, endpoint).await
+    };
     for pump in pumps {
         pump.abort();
     }
@@ -146,9 +146,64 @@ async fn probe(proxy: &Proxy, endpoint: &Endpoint) -> Option<u32> {
     Some(u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX))
 }
 
+/// 明文 HTTP 探测：发出 GET 并读到首字节即视为可达。
+async fn http_request<S>(mut stream: S, endpoint: &Endpoint) -> Option<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: client-core-health\r\nConnection: close\r\n\r\n",
+        endpoint.path, endpoint.host
+    );
+    stream.write_all(request.as_bytes()).await.ok()?;
+    stream.flush().await.ok()?;
+    let mut buffer = [0u8; 32];
+    let read = timeout(PROBE_TIMEOUT, stream.read(&mut buffer))
+        .await
+        .ok()?
+        .ok()?;
+    (read > 0).then_some(())
+}
+
+/// HTTPS 探测：经节点隧道做标准证书校验的 TLS 握手后发 GET。
+async fn https_request<S>(stream: S, endpoint: &Endpoint) -> Option<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let server_name = rustls_pki_types::ServerName::try_from(endpoint.host.clone()).ok()?;
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(https_tls_config()?));
+    let tls = timeout(PROBE_TIMEOUT, connector.connect(server_name, stream))
+        .await
+        .ok()?
+        .ok()?;
+    http_request(tls, endpoint).await
+}
+
+/// 探测用 TLS 配置：系统根证书库 + 标准校验，复用启动时安装的进程级 provider。
+/// provider 未安装或协议版本不可用时返回 None（探测记为失败，不 panic）。
+fn https_tls_config() -> Option<rustls::ClientConfig> {
+    let provider = rustls::crypto::CryptoProvider::get_default()?.clone();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    Some(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .ok()?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ensure_provider() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        });
+    }
 
     #[test]
     fn parses_http_url() {
@@ -167,9 +222,90 @@ mod tests {
     }
 
     #[test]
-    fn rejects_https_and_garbage() {
-        assert!(Endpoint::parse("https://example.com/x").is_none());
+    fn parses_https_default_port() {
+        let endpoint = Endpoint::parse("https://1.1.1.1/cdn-cgi/trace").unwrap();
+        assert!(endpoint.https);
+        assert_eq!(endpoint.host, "1.1.1.1");
+        assert_eq!(endpoint.port, 443);
+        assert_eq!(endpoint.path, "/cdn-cgi/trace");
+    }
+
+    #[test]
+    fn parses_https_custom_port() {
+        let endpoint = Endpoint::parse("https://example.com:8443/x").unwrap();
+        assert!(endpoint.https);
+        assert_eq!(endpoint.port, 8443);
+    }
+
+    #[test]
+    fn rejects_garbage() {
         assert!(Endpoint::parse("example.com").is_none());
         assert!(Endpoint::parse("http://").is_none());
+        assert!(Endpoint::parse("https://").is_none());
+        assert!(Endpoint::parse("ftp://example.com").is_none());
+    }
+
+    /// 本地自签 TLS 服务验证 https 探测路径：自定义根证书握手 + GET 计时。
+    #[tokio::test]
+    async fn https_request_measures_local_tls_server() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .expect("self-signed cert");
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().to_vec());
+        let key_der = rustls_pki_types::PrivateKeyDer::try_from(cert.key_pair.serialize_der())
+            .expect("private key der");
+        ensure_provider();
+        let server_config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::CryptoProvider::get_default()
+                .unwrap()
+                .clone(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der.clone()], key_der)
+        .expect("server config");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut tls = acceptor.accept(tcp).await.expect("tls accept");
+            let mut buf = [0u8; 512];
+            let n = tls.read(&mut buf).await.expect("read request");
+            assert!(buf[..n].starts_with(b"GET /cdn-cgi/trace "));
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .expect("write response");
+        });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert_der).expect("add root");
+        let client_config = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::CryptoProvider::get_default()
+                .unwrap()
+                .clone(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client_config))
+            .connect(
+                rustls_pki_types::ServerName::try_from("localhost").expect("server name"),
+                tcp,
+            )
+            .await
+            .expect("tls connect");
+        let endpoint = Endpoint {
+            https: true,
+            host: "localhost".to_owned(),
+            port: addr.port(),
+            path: "/cdn-cgi/trace".to_owned(),
+        };
+        assert!(http_request(tls, &endpoint).await.is_some());
+        server.await.expect("server");
     }
 }

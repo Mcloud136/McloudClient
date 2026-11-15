@@ -15,6 +15,7 @@
     <!-- 直接编译 Panel/Core 源码（不引用 WinUI 项目，避免 WindowsAppSDK 依赖） -->
     <Compile Include="../../gui/McloudClient/Panel/PanelError.cs" Link="Panel/PanelError.cs" />
     <Compile Include="../../gui/McloudClient/Core/AppConfig.cs" Link="Core/AppConfig.cs" />
+    <Compile Include="../../gui/McloudClient/Core/UserSettings.cs" Link="Core/UserSettings.cs" />
     <Compile Include="../../gui/McloudClient/Core/IpcClient.cs" Link="Core/IpcClient.cs" />
     <Compile Include="../../gui/McloudClient/Core/SessionStateMachine.cs" Link="Core/SessionStateMachine.cs" />
     <Compile Include="../../gui/McloudClient/Core/SessionCoordinator.cs" Link="Core/SessionCoordinator.cs" />

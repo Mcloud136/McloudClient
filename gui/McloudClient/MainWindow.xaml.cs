@@ -60,6 +60,7 @@ public sealed partial class MainWindow : Window
                 "account" => App.Session.IsAuthenticated ? typeof(AccountPage) : typeof(LoginPage),
                 "subscribe" => typeof(SubscriptionPage),
                 "shop" => typeof(ShopPage),
+                "settings" => typeof(SettingsPage),
                 _ => null,
             };
             if (pageType != null && ContentFrame.CurrentSourcePageType != pageType)

@@ -8,8 +8,11 @@
 //! 结果写进新路由器的健康表，造成选路错乱。
 
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 use crate::{dns::FakeIp, health, metrics::KernelMetrics, router::Router};
@@ -22,6 +25,8 @@ pub struct AppContext {
     /// 连接与字节计数器，供 IPC `metrics` 读取。
     pub metrics: Arc<KernelMetrics>,
     health_tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// 配置变更临界区：覆盖 IPC reload/apply_profile 与定时 reload。
+    config_change: AsyncMutex<()>,
 }
 
 impl AppContext {
@@ -33,6 +38,7 @@ impl AppContext {
             fakeip,
             metrics: Arc::new(KernelMetrics::default()),
             health_tasks: Mutex::new(Vec::new()),
+            config_change: AsyncMutex::new(()),
         });
         context.restart_health();
         context
@@ -42,6 +48,11 @@ impl AppContext {
     #[must_use]
     pub fn router(&self) -> Arc<Router> {
         self.router.load_full()
+    }
+
+    /// 获取配置变更锁；调用方应覆盖拉取、校验、持久化与路由替换全过程。
+    pub async fn lock_config_change(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.config_change.lock().await
     }
 
     /// 原子替换路由器，并按新配置重启健康检查。
@@ -72,5 +83,32 @@ impl AppContext {
             return;
         }
         guard.extend(health::spawn_all(Arc::clone(self), specs));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dns::FakeIp, geo::GeoData, reload};
+
+    #[tokio::test]
+    async fn config_change_lock_serializes_writers() {
+        let router = reload::build_router(
+            br#"{"proxies":[],"proxy-groups":[],"rules":["MATCH,DIRECT"]}"#,
+            Arc::new(GeoData::default()),
+        )
+        .expect("router");
+        let context = AppContext::new(router, Arc::new(FakeIp::default()));
+        let first = context.lock_config_change().await;
+        let second_context = Arc::clone(&context);
+        let mut second = tokio::spawn(async move {
+            let _guard = second_context.lock_config_change().await;
+        });
+        assert!(!second.is_finished());
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(1), &mut second)
+            .await
+            .expect("second writer acquires lock")
+            .expect("writer task");
     }
 }

@@ -8,7 +8,7 @@
 //! 按大小滚动时序号比日期更直观，且日期命名无法约束单日体积上限。
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -143,6 +143,12 @@ pub fn init(log_dir: Option<PathBuf>) -> Result<WorkerGuard> {
 ///
 /// 日志目录不可创建，或全局订阅器已被初始化时返回错误。
 pub fn init_with(log_dir: Option<PathBuf>, stem: &str) -> Result<WorkerGuard> {
+    // 进程级 CryptoProvider 单线程安装一次：多任务并发调用
+    // aws_lc_rs::default_provider() 会让竞争失败方 panic（健康检查并发首探即踩）；
+    // tungstenite 的默认 TLS 也依赖进程级 provider。
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;
     let dir = log_dir.unwrap_or_else(default_dir);
     let writer = RollingWriter::new(&dir, stem, MAX_BYTES, KEEP)
         .with_context(|| format!("open log dir {}", dir.display()))?;
@@ -151,12 +157,19 @@ pub fn init_with(log_dir: Option<PathBuf>, stem: &str) -> Result<WorkerGuard> {
     // 默认 info：服务模式下 stdout 不可见，若沿用 EnvFilter 的 ERROR 默认值，
     // 启动与停止等关键事件会全部丢失。
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
+    // 脱会话/服务进程的 stdout 重定向句柄会随父进程失效，同步写会冻住整个
+    // runtime：控制台层仅在 stdout 可用时挂载，文件层始终非阻塞。
+    let registry = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(std::io::stdout.and(non_blocking))
-        .with_ansi(false)
-        .try_init()
-        .map_err(|error| anyhow::anyhow!("install tracing subscriber: {error}"))?;
+        .with_ansi(false);
+    let installed = if std::io::stdout().is_terminal() {
+        registry
+            .with_writer(std::io::stdout.and(non_blocking))
+            .try_init()
+    } else {
+        registry.with_writer(non_blocking).try_init()
+    };
+    installed.map_err(|error| anyhow::anyhow!("install tracing subscriber: {error}"))?;
 
     install_panic_hook();
     tracing::info!(
@@ -169,12 +182,11 @@ pub fn init_with(log_dir: Option<PathBuf>, stem: &str) -> Result<WorkerGuard> {
     Ok(guard)
 }
 
-/// panic 先写日志再交给默认 hook：服务模式下 stderr 不可见，否则崩溃无迹可查。
+/// panic 只写日志（文件层）：默认 hook 会同步写 stderr，脱会话进程的重定向
+/// 句柄失效时会冻住整个 runtime，故不再链交默认 hook。
 fn install_panic_hook() {
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
+    std::panic::set_hook(Box::new(|info| {
         tracing::error!(panic = %info, "thread panicked");
-        default_hook(info);
     }));
 }
 

@@ -45,5 +45,8 @@ uuid = { version = "1.29.2", features = ["serde", "v4"] }
 # 以 tag 固定版本，保证仓库可独立构建。
 v2node-proto = { git = "https://github.com/Mcloud136/v2node-rust", tag = "v0.2.1", version = "0.1.0" }
 
+[dev-dependencies]
+rcgen = "0.13"
+
 [lints]
 workspace = true

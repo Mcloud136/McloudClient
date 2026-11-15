@@ -165,7 +165,9 @@ async fn connect_vless(
                     .context("tcp reconnect for plain fallback")?;
                 tcp3.set_nodelay(true).ok();
                 let connector = if proxy.skip_cert_verify {
-                    Some(Connector::Rustls(Arc::new(plain_tls_config(true))))
+                    Some(Connector::Rustls(Arc::new(
+                        plain_tls_config(true).context("crypto provider not installed")?,
+                    )))
                 } else {
                     None
                 };
@@ -176,7 +178,9 @@ async fn connect_vless(
             }
         } else {
             let connector = if proxy.skip_cert_verify {
-                Some(Connector::Rustls(Arc::new(plain_tls_config(true))))
+                Some(Connector::Rustls(Arc::new(
+                    plain_tls_config(true).context("crypto provider not installed")?,
+                )))
             } else {
                 None
             };
@@ -312,8 +316,10 @@ where
 
 /// 构建启用 ECH 的 TLS 配置。
 fn ech_tls_config(proxy: &Proxy, ech_config: rustls::client::EchConfig) -> Result<ClientConfig> {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .context("crypto provider not installed at startup")?
+        .clone();
+    let builder = ClientConfig::builder_with_provider(provider)
         .with_ech(ech_config.into())
         .context("build ECH TLS config")?;
     Ok(if proxy.skip_cert_verify {
@@ -328,20 +334,22 @@ fn ech_tls_config(proxy: &Proxy, ech_config: rustls::client::EchConfig) -> Resul
     })
 }
 
-/// 普通 TLS 配置（不启用 ECH）。
-fn plain_tls_config(skip_cert_verify: bool) -> ClientConfig {
-    if skip_cert_verify {
-        ClientConfig::builder()
+/// 普通 TLS 配置（不启用 ECH）。provider 未安装时返回 None，由调用方转为连接错误。
+fn plain_tls_config(skip_cert_verify: bool) -> Option<ClientConfig> {
+    let provider = rustls::crypto::CryptoProvider::get_default()?.clone();
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?;
+    Some(if skip_cert_verify {
+        builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerify))
             .with_no_client_auth()
     } else {
         let mut roots = rustls::RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth()
-    }
+        builder.with_root_certificates(roots).with_no_client_auth()
+    })
 }
 
 /// 仅测试用：跳过证书校验。
@@ -379,8 +387,12 @@ impl ServerCertVerifier for NoVerify {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        rustls::crypto::CryptoProvider::get_default()
+            .map(|provider| {
+                provider
+                    .signature_verification_algorithms
+                    .supported_schemes()
+            })
+            .unwrap_or_default()
     }
 }
