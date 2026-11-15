@@ -134,11 +134,30 @@ impl Config {
 
     /// 加载 GEOIP/GEOSITE 数据。
     ///
+    /// 未显式指定路径时，回退到 `%ProgramData%/McloudClient/geo/` 下的
+    /// `geoip-cn.txt` / `geosite-cn.txt`（存在才加载）。订阅模板含
+    /// `GEOIP,CN` / `GEOSITE,CN` 规则，托管/服务模式不带 CLI 参数也能分流。
+    ///
     /// # Errors
     ///
-    /// 数据文件读取失败时返回错误。
+    /// 显式指定的数据文件读取失败时返回错误。
     pub fn build_geo(&self) -> Result<GeoData> {
-        GeoData::load(self.geoip.as_ref(), self.geosite.as_ref())
+        let fallback = crate::logging::default_dir()
+            .parent()
+            .map(|root| root.join("geo"));
+        let geoip = self.geoip.clone().or_else(|| {
+            fallback
+                .as_ref()
+                .map(|dir| dir.join("geoip-cn.txt"))
+                .filter(|path| path.is_file())
+        });
+        let geosite = self.geosite.clone().or_else(|| {
+            fallback
+                .as_ref()
+                .map(|dir| dir.join("geosite-cn.txt"))
+                .filter(|path| path.is_file())
+        });
+        GeoData::load(geoip.as_ref(), geosite.as_ref())
     }
 
     /// 解析上游 DNS 地址。
