@@ -1,0 +1,180 @@
+// McloudClient Slint UI 骨架：Material 风格侧边导航 + 仪表盘卡片。
+// 后续按 FlClash 布局扩展代理页（组标签+节点网格+选路）。
+
+export struct StatCard {
+    title: string,
+    value: string,
+    sub: string,
+}
+
+export struct ProxyNode {
+    name: string,
+    delay: string,
+    selected: bool,
+}
+
+export struct ProxyGroup {
+    name: string,
+    kind: string,
+    current: string,
+    rows: [[ProxyNode]],
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> sub;
+    border-radius: 12px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: #e6e6e6;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        Text { text: root.title; font-size: 12px; color: #8a8a8a; }
+        Text { text: root.value; font-size: 22px; font-weight: 600; color: #1a1a1a; }
+        Text { text: root.sub; font-size: 11px; color: #8a8a8a; }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+    border-radius: 8px;
+    background: root.active ? #e8f0fe : transparent;
+    HorizontalLayout {
+        padding-left: 14px;
+        alignment: start;
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: root.active ? #1a73e8 : #444444;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component NodeChip inherits Rectangle {
+    in property <string> name;
+    in property <string> delay;
+    in property <bool> selected;
+    callback clicked();
+    border-radius: 8px;
+    background: root.selected ? #e8f0fe : #ffffff;
+    border-width: 1px;
+    border-color: root.selected ? #1a73e8 : #e6e6e6;
+    height: 40px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text { text: root.name; font-size: 12px; color: #1a1a1a; vertical-alignment: center; overflow: elide; }
+        Text { text: root.delay; font-size: 11px; color: root.selected ? #1a73e8 : #8a8a8a; vertical-alignment: center; }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component GroupCard inherits Rectangle {
+    in property <ProxyGroup> group;
+    callback select-node(string, string);
+    border-radius: 12px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: #e6e6e6;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: root.group.name; font-size: 14px; font-weight: 600; color: #1a1a1a; }
+            Text { text: root.group.kind; font-size: 11px; color: #8a8a8a; vertical-alignment: center; }
+            Rectangle { }
+            Text { text: root.group.current; font-size: 11px; color: #1a73e8; vertical-alignment: center; }
+        }
+        // 节点网格（3 列分行）
+        VerticalLayout {
+            spacing: 6px;
+            for row in root.group.rows : HorizontalLayout {
+                spacing: 6px;
+                for node in row : NodeChip {
+                    name: node.name;
+                    delay: node.delay;
+                    selected: node.selected;
+                    clicked => { root.select-node(root.group.name, node.name); }
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "McloudClient";
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    background: #f5f6f8;
+
+    in property <string> status: "未连接";
+    in property <string> up: "0 B/s";
+    in property <string> down: "0 B/s";
+    in property <string> mem: "-- MB";
+    in property <[ProxyGroup]> groups;
+    in-out property <int> page: 0;
+    callback select-node(string, string);
+
+    HorizontalLayout {
+        // 侧边导航
+        Rectangle {
+            width: 180px;
+            background: #fbfbfc;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                Text { text: "McloudClient"; font-size: 16px; font-weight: 700; color: #1a1a1a; }
+                Rectangle { height: 12px; }
+                NavItem { label: "仪表盘"; active: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { label: "代理"; active: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { label: "订阅"; active: root.page == 2; clicked => { root.page = 2; } }
+                NavItem { label: "商店"; active: root.page == 3; clicked => { root.page = 3; } }
+                NavItem { label: "设置"; active: root.page == 4; clicked => { root.page = 4; } }
+                Rectangle { }
+            }
+        }
+        // 主内容
+        Rectangle {
+            background: #f5f6f8;
+            if root.page == 0 : VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text { text: "仪表盘"; font-size: 22px; font-weight: 700; color: #1a1a1a; }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Card { title: "状态"; value: root.status; sub: "内核"; }
+                    Card { title: "上传"; value: root.up; sub: "实时"; }
+                    Card { title: "下载"; value: root.down; sub: "实时"; }
+                    Card { title: "内存"; value: root.mem; sub: "GUI"; }
+                }
+                Rectangle { }
+            }
+            if root.page == 1 : VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text { text: "代理"; font-size: 22px; font-weight: 700; color: #1a1a1a; }
+                VerticalLayout {
+                    spacing: 12px;
+                    for g in root.groups : GroupCard {
+                        group: g;
+                        select-node(gname, nname) => { root.select-node(gname, nname); }
+                    }
+                }
+                Rectangle { }
+            }
+            if root.page != 0 && root.page != 1 : VerticalLayout {
+                padding: 24px;
+                Text { text: "页面建设中（订阅/商店/设置）"; font-size: 16px; color: #8a8a8a; }
+                Rectangle { }
+            }
+        }
+    }
+}

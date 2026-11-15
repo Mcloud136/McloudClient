@@ -1,0 +1,19 @@
+[package]
+name = "client-ui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "McloudClient Slint UI（Material 风格，复刻 FlClash 布局）"
+
+[dependencies]
+slint = { version = "1.18", default-features = false, features = ["std", "backend-winit", "renderer-skia", "compat-1-2"] }
+client-core = { path = "../client-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde_json = "1"
+
+[build-dependencies]
+slint-build = "1.18"
+
+[lints]
+workspace = true
