@@ -87,7 +87,10 @@ G 系列对应总体设计 C1/C2 的功能实现。**C2 收尾四项已完成并
 
 自动更新依赖：公钥 `Core/update-public-key.hex` 编译期嵌入；私钥 DPAPI 存
 `D:\wxmuma\_secrets\mcloud-update\`（永不入库）；Ed25519 用 Dexcompiler.Ed25519（纯托管）。
-**发布前待办**：签名后的 update-manifest.json 推到 Gitee + GitHub 双渠道（当前线上仍 v0.1.1）。
+**发布前待办（C3）**：新架构安装器重建打出正式包 → 真实私钥签名 manifest → 推 Gitee + GitHub
+双渠道。渠道可达性已实测：Gitee 仓库可达（HTTP 200，0.6s），仅 manifest 尚未推送（404）；
+GitHub raw 本机超时。故 C3 推送 Gitee 后本机即可实机验证完整更新链路。
+当前线上 manifest 仍 v0.1.1，自动更新逻辑已由 3 个端到端集成测试覆盖（本地 HTTP + 测试密钥签名）。
 
 后续里程碑（见 `client-design-plan.md` §9）：
 
