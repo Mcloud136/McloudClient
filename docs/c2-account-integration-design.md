@@ -326,7 +326,7 @@ Authenticated { account: AccountView, subscription: SubscriptionView }
 
 ---
 
-## 11. 对既有进度计划的重排（见 `docs/c1-roadmap-2026-11-12.md`）
+## 11. 对既有进度计划的重排（见 `docs/archive/c1-roadmap-2026-11-12.md`）
 
 | 原计划 | 调整 |
 |---|---|

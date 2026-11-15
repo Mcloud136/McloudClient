@@ -1,7 +1,7 @@
 # ADR 0002：IPC、配置所有权与日志归属
 
 - **状态**：已接受（2026-11-12）
-- **上游**：`0001-sidecar-process-boundary.md`（A1 自研内核 + B3 双进程 + Windows 服务）
+- **上游**：`archive/adr/0001-sidecar-process-boundary.md`（A1 自研内核 + B3 双进程 + Windows 服务）
 - **决策人**：用户
 
 ## 1. IPC：命名管道 + JSON 帧，抽象为可替换 trait

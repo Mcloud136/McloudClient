@@ -150,7 +150,7 @@ v2 → v3 的数值变化（同一脚本，仅改 curl 参数）：
 | 规则 | 域名、IP-CIDR、GEOIP/GEOSITE、rule-set、MATCH | 域名、IP、端口、进程名、DSCP、GEOIP、GEOSITE、RULE-SET、SUB-RULE、逻辑组合 |
 | 代理组 | url-test / fallback 健康检查（基础） | Selector / URLTest / Fallback / LoadBalance / Relay + `dialer-proxy` 链 |
 | DNS | fake-ip、可配上游 | 缓存、in-flight 去重、DNS snooping、主/备 nameserver |
-| TUN | 未实现（C1 规划，见 `docs/c1-gui-tun-prestudy.md`） | 已实现，Windows 走 Wintun，随包附 `wintun.dll` |
+| TUN | 未实现（C1 规划，见 `docs/archive/c1-gui-tun-prestudy.md`） | 已实现，Windows 走 Wintun，随包附 `wintun.dll` |
 | 控制接口 | 命名管道 `status` / `reload` + `applied`/`rejected` 事件 | REST API + 内置 Web Dashboard + `meow-cli` |
 | 配置格式 | Clash 风格 **JSON**（YAML 需 `clash2profile.py` 转换） | Clash **YAML** |
 | 服务化 / 崩溃自愈 | Windows 服务、`sc failure`、sidecar 指数退避重连、快照回滚（s5–s9 实机验证） | `install` 子命令；未在本轮测试其行为 |

@@ -1,7 +1,7 @@
 # ADR 0004：账号体系集成的架构边界
 
 - **状态**：已批准（2026-11-12）；**部分被取代**（2026-11-15 标注，见下方更正块）
-- **相关**：ADR 0001 / 0002 / 0003、`docs/c2-account-integration-design.md`、`docs/c1-ipc-contract.md` §1、`docs/c1-roadmap-2026-11-12.md`
+- **相关**：ADR 0001 / 0002 / 0003、`docs/c2-account-integration-design.md`、`docs/c1-ipc-contract.md` §1、`docs/archive/c1-roadmap-2026-11-12.md`
 - **触发**：用户临时变更需求 —— 客户端集成 v2board 账号登录、订阅信息、订阅购买与账户管理。
 
 > **⚠️ 2026-11-15 更正（以现状为准，实施依据 `docs/g2a-login-plan.md` v5）**

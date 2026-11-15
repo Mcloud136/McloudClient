@@ -6,7 +6,7 @@
   **消费端已落地**：`crates/client-gui`（原生 WinUI 登录 + 四区 + NODES & BALANCE +
   日志导出；egui 面板与旧 s11b/s12b 探针已随 ADR 0005/0006 作废）
 - **代码单一事实源**：`crates/client-sidecar/src/contract.rs`（方法名、载荷、错误码）
-- **相关**：ADR 0002（IPC / 配置 / 日志归属）、ADR 0003（维持自研 R2）、`docs/c1-gui-tun-prestudy.md` §5、`docs/client-design-plan.md` §9
+- **相关**：ADR 0002（IPC / 配置 / 日志归属）、ADR 0003（维持自研 R2）、`docs/archive/c1-gui-tun-prestudy.md` §5、`docs/client-design-plan.md` §9
 
 ## 1. 进程模型（架构锁点）
 

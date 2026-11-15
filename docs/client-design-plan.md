@@ -1,7 +1,7 @@
 # 自研客户端设计规划
 
 > 版本：v0.9（2026-11-11 20:30）
-> 依据：`v2node/node-rust-client-strategy.md`、`docs/client-handoff-thinking.md`、`docs/vless-encryption-prod.md`、`docs/m1-completion-plan.md`、`v2node-rust/src` 代码实证、Mihomo / sing-box 选型调研、`v2board` 订阅路由核查、`docs/benchmark-spec.md`
+> 依据：`v2node/node-rust-client-strategy.md`、`docs/archive/client-handoff-thinking.md`、`docs/vless-encryption-prod.md`、`docs/m1-completion-plan.md`、`v2node-rust/src` 代码实证、Mihomo / sing-box 选型调研、`v2board` 订阅路由核查、`docs/benchmark-spec.md`
 > 结论：**客户端不立项**（⚠️ 2026-11-12 更正：该结论已被实现推翻，见下方状态更正块）。本轮交付「提前重构 + 用户侧数据采集 + 加密灰度 + 链路 PoC + 性能基线 + 立项门控」。架构不锁死；**底层全 Rust 重构确立为长期技术方向**。性能验收口径已确认：**以代码执行效率为准，按延迟 / 内存 / 吞吐 / 多线程四维衡量**（附录 C），端到端公网测速不计入；手写汇编默认不引入。
 > 已生效规范：`docs/benchmark-spec.md` v1.0 —— **所有后续跨语言测试一律按此标准执行**。
 > 已批准并行工作：C0e（性能基线）与 C0b（提前重构）同时启动；范围锁定 **N0–N2 先行，N3 为长期目标**；**Go 内核对照组纳入**。
@@ -257,7 +257,7 @@ grep -F "$SUB_PATH" "$LOG" \
 |---|---|---|
 | C0 准备 | 数据采集、提前重构、加密灰度、链路 PoC、性能基线 | 见 §5 各阶段出口 |
 | **G1 门控** | 用户侧数据 + 许可评审 + 内核路线决定 + PoC 结论 | 版本分布显示现成客户端无法覆盖加密能力，或投诉集中在客户端侧，或出现必须两端配合的新能力 |
-| C1 原型 | Windows：内核 + sidecar / 进程内协议层 + 订阅导入 + **节点延迟探测（网络测试）与多节点负载均衡** | 单用户可用；DNS 无泄漏；崩溃可自愈；测速与负载均衡有本机可复现基准（现场归因不可执行，见 `g1-gate-review.md` §8.3）。**2026-11-12 需求变更后**，「单用户可用」升级为「可登录 + 主界面代理/订阅/商店/账户四区可用」，见 `c1-roadmap-2026-11-12.md` §0 |
+| C1 原型 | Windows：内核 + sidecar / 进程内协议层 + 订阅导入 + **节点延迟探测（网络测试）与多节点负载均衡** | 单用户可用；DNS 无泄漏；崩溃可自愈；测速与负载均衡有本机可复现基准（现场归因不可执行，见 `g1-gate-review.md` §8.3）。**2026-11-12 需求变更后**，「单用户可用」升级为「可登录 + 主界面代理/订阅/商店/账户四区可用」，见 `archive/c1-roadmap-2026-11-12.md` §0 |
 | C2 MVP | **账号登录 / 账户管理 / 订阅信息 / 订阅购买**（`c2-account-integration-design.md`）+ 分流规则、自动更新、日志导出、连接诊断 | 10 人内测一周无 P0；**凭据边界断言通过**（不落盘 / 不入日志 / 不入 IPC 帧 / 不入截图产物） |
 | **FA 最终验收** | 二进制冻结后的 12 h 长稳 + 全量回归 + 脱敏复检 | 所有功能完成后的最后一道技术闸门；未通过不得进入 C3 |
 | C3 发布 | 签名分发、灰度通道、回滚预案 | 崩溃率与支持工单达标 |
@@ -297,7 +297,7 @@ FA 未通过不得进入 C3。`2026-11-12-soak-10min.md` 的 10 分钟采样仅�
 `egui 0.37 + glow + winit` 最小应用在本机（RTX 4070 硬件 GL 3.3）地板为 **124 MiB RSS / 113 MiB private**，
 完整面板 76–135 MiB 波动来自 GL 驱动分配与工作集修剪。FA 判定值：**UI RSS ≤ 150 MiB**，
 与内核（约 16.5 MiB）/ sidecar 分别计量；该阈值绑定被测 GPU 与驱动版本，换机型须重新校准，
-不跨机器外推。裁决依据见 `docs/c1-gui-tun-prestudy.md` §11。
+不跨机器外推。裁决依据见 `docs/archive/c1-gui-tun-prestudy.md` §11。
 
 #### FA 前置规格二：升级与回滚兼容矩阵
 
@@ -350,7 +350,7 @@ UI 引入后会同时演进 IPC、快照与配置 schema，升级失败必须可
    - 同轮输入：**用户投诉集中在客户端侧**（Clash Verge 测试不可用但节点可用、换 NekoBox 正常；网络测试与多节点负载均衡异常），直接驱动 C1 功能优先级。详见 `g1-gate-review.md` §8。
 2. ~~**UI 技术栈**~~ ✅ **已定案（2026-11-12 用户裁决「保持原有路线」）**：
    `egui 0.37 + glow + winit`，关闭 D1 与 D3；不做 wgpu 复测、不重启 Tauri 对比。
-   依据与预算见 `docs/c1-gui-tun-prestudy.md` §11 / §9；后续计划见 `docs/c1-roadmap-2026-11-12.md`。
+   依据与预算见 `docs/archive/c1-gui-tun-prestudy.md` §11 / §9；后续计划见 `docs/archive/c1-roadmap-2026-11-12.md`。
 3. **UI / sidecar 是否闭源**：许可底线已放松，此项现在只影响分发文案与开源范围，不再反向决定架构。
 4. ~~面板机访问方式与 access log 路径~~：✅ 已提供（`root@<PANEL_IP>:2026`），C0a 已执行完成。
 5. **C0b 是否本轮启动**：建议启动；它对节点侧也有独立收益，且可随时回退。
