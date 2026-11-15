@@ -71,19 +71,30 @@ docs/                      设计 / ADR / 基准 / 进度
 
 - Rust：`cargo fmt --check` + `clippy --all-targets -D warnings` + `cargo test -p client-core`
   （89 测试）。生产代码零 unwrap/expect/panic、零 unsafe（acl 单点除外，带 SAFETY）。
-- C#：`dotnet test tests/Panel.Tests`（83 测试）；GUI 用 VS MSBuild（WinUI3 必需）。
+- C#：`dotnet test tests/Panel.Tests`（98 测试，含更新端到端集成）；GUI 用 VS MSBuild（WinUI3 必需）。
 - 基准：`docs/benchmark-results/2026-11-15-pipe-concurrency.md`（A/B/C/C+B 实机对比）。
 
 ## 6. 剩余工作（功能开发之后到发布）
 
-G 系列对应总体设计 C1/C2 的功能实现。后续里程碑（见 `client-design-plan.md` §9）：
+G 系列对应总体设计 C1/C2 的功能实现。**C2 收尾四项已完成并验收（2026-11-15）**：
 
-1. **C2 收尾**（新 GUI 需确认/补齐）：分流规则编辑 GUI、日志导出、连接诊断、自动更新
-   （Ed25519 验签旧架构已实现，新 WinUI3 GUI 尚未接入）。
-2. **FA 最终验收**（硬闸门）：二进制冻结 + 12h 长稳 + 全量回归 + 脱敏复检 +
+| 项 | 实现 | 验收 |
+|---|---|---|
+| 日志导出 | 代理页「导出日志」→ log_tail 1000 行 → 文档目录 txt | 实机 1000 行落地，脱敏扫描仅回环地址 |
+| 连接诊断 | 代理页「连接诊断」→ diagnostics（DNS 自检/fake-ip/panic/日志） | 实机诊断完成 |
+| 分流规则编辑 | 设置页结构化逐条增删改 → apply_profile 热替换 | 实机增/删/保存，内核 router reloaded 确认 |
+| 自动更新 | 账户页 Ed25519 验签 + 版本比较 + 下载 + SHA256 + 静默安装 | 98 测试含 3 端到端集成（本地 HTTP 真实签名） |
+
+自动更新依赖：公钥 `Core/update-public-key.hex` 编译期嵌入；私钥 DPAPI 存
+`D:\wxmuma\_secrets\mcloud-update\`（永不入库）；Ed25519 用 Dexcompiler.Ed25519（纯托管）。
+**发布前待办**：签名后的 update-manifest.json 推到 Gitee + GitHub 双渠道（当前线上仍 v0.1.1）。
+
+后续里程碑（见 `client-design-plan.md` §9）：
+
+1. **FA 最终验收**（硬闸门）：二进制冻结 + 12h 长稳 + 全量回归 + 脱敏复检 +
    资源预算实测（内核/GUI 分项 RSS、CPU）+ 升级回滚演练。未过不得进 C3。
-3. **C3 发布**：代码签名（OV/EV）、双渠道分发（Gitee + GitHub 推送签名 manifest）、灰度、回滚。
-4. **C4 / 长期 N3**（可选）：协议裁剪（0-RTT/私有复用）、TUN 全局代理（需 wintun 法务复核）。
+2. **C3 发布**：代码签名（OV/EV）、双渠道分发、灰度、回滚。
+3. **C4 / 长期 N3**（可选）：协议裁剪（0-RTT/私有复用）、TUN 全局代理（需 wintun 法务复核）。
 
 ## 7. 旧架构存档说明
 

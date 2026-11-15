@@ -45,6 +45,22 @@
                 <Button Content="刷新" Command="{x:Bind ViewModel.RefreshCommand}"/>
                 <Button Content="退出登录" Command="{x:Bind ViewModel.LogoutCommand}"/>
             </StackPanel>
+
+            <!-- 自动更新 -->
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="应用更新" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Text="{x:Bind ViewModel.UpdateStatus, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" Opacity="0.8"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="检查更新" Command="{x:Bind ViewModel.CheckUpdateCommand}"
+                                IsEnabled="{x:Bind ViewModel.IsUpdating, Mode=OneWay, Converter={StaticResource InverseBool}}"/>
+                        <Button Content="下载并安装" Style="{StaticResource AccentButtonStyle}"
+                                Command="{x:Bind ViewModel.InstallUpdateCommand}"
+                                Visibility="{x:Bind ViewModel.UpdateAvailable, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"/>
+                    </StackPanel>
+                    <TextBlock Text="更新包经 Ed25519 签名验证与 SHA256 校验，验签失败拒绝安装。" FontSize="11" Opacity="0.5" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Page>

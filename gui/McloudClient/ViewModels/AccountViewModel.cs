@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using McloudClient.Core;
 using McloudClient.Panel;
+using McloudClient.Services;
 
 namespace McloudClient.ViewModels;
 
@@ -29,6 +30,13 @@ public partial class AccountViewModel : ObservableObject
     [ObservableProperty] private string _trafficTotal = "";
     [ObservableProperty] private string _planName = "";
     [ObservableProperty] private string _lastUpdated = "";
+
+    // 自动更新
+    [ObservableProperty] private string _updateStatus = $"当前版本 {UpdateService.CurrentVersion}";
+    [ObservableProperty] private bool _updateAvailable;
+    [ObservableProperty] private bool _isUpdating;
+    private UpdateManifest? _pendingManifest;
+    private readonly UpdateService _update = new();
 
     public AccountViewModel(SessionCoordinator session)
     {
@@ -86,6 +94,53 @@ public partial class AccountViewModel : ObservableObject
 
     [RelayCommand]
     private void Logout() => _session.Logout();
+
+    [RelayCommand]
+    private async Task CheckUpdateAsync()
+    {
+        if (IsUpdating) return;
+        IsUpdating = true;
+        UpdateStatus = "检查更新中...";
+        try
+        {
+            var result = await _update.CheckAsync();
+            if (result.Error is { } err && result.Manifest is null)
+            {
+                UpdateStatus = $"检查失败: {err}";
+                UpdateAvailable = false;
+                return;
+            }
+            _pendingManifest = result.Manifest;
+            UpdateAvailable = result.HasUpdate;
+            UpdateStatus = result.HasUpdate
+                ? $"发现新版本 {result.Manifest!.Version}（当前 {result.CurrentVersion}），已验签"
+                : $"已是最新版本 {result.CurrentVersion}";
+        }
+        finally { IsUpdating = false; }
+    }
+
+    [RelayCommand]
+    private async Task InstallUpdateAsync()
+    {
+        if (_pendingManifest is not { } m || IsUpdating) return;
+        IsUpdating = true;
+        try
+        {
+            UpdateStatus = $"下载 {m.Version} 中...";
+            var progress = new Progress<double>(p => UpdateStatus = $"下载 {m.Version} 中... {p:P0}");
+            var path = await _update.DownloadVerifiedAsync(m, progress);
+            UpdateStatus = "校验通过，启动安装器（应用将退出）...";
+            UpdateService.LaunchInstaller(path);
+            // 安装器接管后退出自身（托盘退出语义：清代理 + 退出）。
+            SystemProxy.Disable();
+            Environment.Exit(0);
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus = $"更新失败: {ex.Message}";
+            IsUpdating = false;
+        }
+    }
 
     private static string FmtBytes(long b) => b switch
     {

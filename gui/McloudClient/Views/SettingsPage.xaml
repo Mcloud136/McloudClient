@@ -28,6 +28,38 @@
             <TextBlock Text="{x:Bind ViewModel.ErrorText, Mode=OneWay}" Foreground="Red" TextWrapping="Wrap" FontSize="12"/>
             <TextBlock Text="说明：节点列表的「测速」按钮仍为节点入口 TCP 可达性探测；本地址只影响自动选路组的健康检查。订阅同步时用户地址优先于订阅自带地址。"
                        FontSize="11" Opacity="0.5" TextWrapping="Wrap"/>
+
+            <!-- 分流规则结构化编辑 -->
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="分流规则" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Text="按匹配顺序逐条编辑（DOMAIN / DOMAIN-SUFFIX / IP-CIDR / GEOIP / GEOSITE / MATCH 等）。保存经内核校验后热替换，非法规则会被拒绝并保留旧配置。"
+                               FontSize="12" Opacity="0.7" TextWrapping="Wrap"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="加载当前规则" Command="{x:Bind ViewModel.LoadRulesCommand}"/>
+                        <Button Content="添加规则" Command="{x:Bind ViewModel.AddRuleCommand}"/>
+                        <Button Content="保存并生效" Style="{StaticResource AccentButtonStyle}"
+                                Command="{x:Bind ViewModel.SaveRulesCommand}"
+                                IsEnabled="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource InverseBool}}"/>
+                    </StackPanel>
+                    <ItemsRepeater ItemsSource="{x:Bind ViewModel.Rules, Mode=OneWay}">
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ColumnSpacing="6" Margin="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             FontFamily="Consolas" FontSize="12"/>
+                                    <Button Grid.Column="1" Content="删除" Command="{Binding RemoveCommand}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                    <TextBlock Text="{x:Bind ViewModel.RulesStatus, Mode=OneWay}" FontSize="12" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Page>

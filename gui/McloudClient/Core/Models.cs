@@ -47,3 +47,27 @@ public record MetricsView(
     [property: JsonPropertyName("connections_total")] long Total,
     [property: JsonPropertyName("bytes_up")] long BytesUp,
     [property: JsonPropertyName("bytes_down")] long BytesDown);
+
+public record DnsDiagnostics(
+    [property: JsonPropertyName("server_enabled")] bool ServerEnabled,
+    [property: JsonPropertyName("resolver_route")] string ResolverRoute,
+    [property: JsonPropertyName("fakeip_entries")] long FakeipEntries);
+
+public record CrashDiagnostics(
+    [property: JsonPropertyName("panic_count")] int PanicCount,
+    [property: JsonPropertyName("last_panic")] string? LastPanic);
+
+public record LogDiagnostics(
+    [property: JsonPropertyName("file")] string? File,
+    [property: JsonPropertyName("size_bytes")] long? SizeBytes);
+
+public record DiagnosticsView(
+    [property: JsonPropertyName("uptime_s")] long UptimeS,
+    [property: JsonPropertyName("rules")] int Rules,
+    [property: JsonPropertyName("connections_active")] long Active,
+    [property: JsonPropertyName("connections_total")] long Total,
+    [property: JsonPropertyName("bytes_up")] long BytesUp,
+    [property: JsonPropertyName("bytes_down")] long BytesDown,
+    [property: JsonPropertyName("dns")] DnsDiagnostics Dns,
+    [property: JsonPropertyName("crash")] CrashDiagnostics Crash,
+    [property: JsonPropertyName("log")] LogDiagnostics Log);

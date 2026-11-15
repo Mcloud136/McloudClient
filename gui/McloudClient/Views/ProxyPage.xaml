@@ -27,6 +27,8 @@
             <Button Content="批量测速" Command="{x:Bind ViewModel.ProbeCommand}" IsEnabled="{x:Bind ViewModel.IsProbing, Mode=OneWay, Converter={StaticResource InverseBool}}"/>
             <Button Content="刷新" Click="OnRefresh"/>
             <Button Content="加载日志" Command="{x:Bind ViewModel.LoadLogCommand}"/>
+            <Button Content="导出日志" Command="{x:Bind ViewModel.ExportLogCommand}"/>
+            <Button Content="连接诊断" Command="{x:Bind ViewModel.DiagnosticsCommand}"/>
         </StackPanel>
 
         <!-- 主内容：策略组 + 节点 -->
@@ -83,10 +85,15 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- 日志 -->
-        <TextBox Grid.Row="3" Text="{x:Bind ViewModel.LogText, Mode=OneWay}"
-                 IsReadOnly="True" MaxHeight="150" FontFamily="Consolas" FontSize="11"
-                 AcceptsReturn="True" TextWrapping="NoWrap"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+        <!-- 诊断 + 日志 -->
+        <StackPanel Grid.Row="3" Spacing="6">
+            <TextBlock Text="{x:Bind ViewModel.DiagnosticsText, Mode=OneWay}"
+                       FontFamily="Consolas" FontSize="11" TextWrapping="Wrap"
+                       Visibility="{x:Bind ViewModel.DiagnosticsText, Mode=OneWay, Converter={StaticResource StringToVisibility}}"/>
+            <TextBox Text="{x:Bind ViewModel.LogText, Mode=OneWay}"
+                     IsReadOnly="True" MaxHeight="150" FontFamily="Consolas" FontSize="11"
+                     AcceptsReturn="True" TextWrapping="NoWrap"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+        </StackPanel>
     </Grid>
 </Page>

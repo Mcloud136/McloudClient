@@ -14,6 +14,7 @@ public partial class ProxyViewModel : ObservableObject
     [ObservableProperty] private string _metrics = "";
     [ObservableProperty] private bool _isProbing;
     [ObservableProperty] private string _logText = "";
+    [ObservableProperty] private string _diagnosticsText = "";
 
     private string _echStatus = "未检测";
     public string EchStatus
@@ -128,6 +129,46 @@ public partial class ProxyViewModel : ObservableObject
             LogText = string.Join("\n", log.Lines);
         }
         catch (Exception ex) { LogText = $"日志加载失败: {ex.Message}"; }
+    }
+
+    [RelayCommand]
+    private async Task ExportLogAsync()
+    {
+        try
+        {
+            var result = await Task.Run(() =>
+                _ipc.RequestAsync("log_tail", new { lines = 1000 }));
+            var log = result.Deserialize<LogTailResult>()!;
+            var dir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            var path = Path.Combine(dir, $"McloudClient-logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            await File.WriteAllLinesAsync(path, log.Lines);
+            Status = $"已导出 {log.Lines.Count} 行（已脱敏）→ {path}";
+        }
+        catch (Exception ex) { Status = $"日志导出失败: {ex.Message}"; }
+    }
+
+    [RelayCommand]
+    private async Task DiagnosticsAsync()
+    {
+        try
+        {
+            var result = await Task.Run(() => _ipc.RequestAsync("diagnostics"));
+            var d = result.Deserialize<DiagnosticsView>()!;
+            var dnsHint = d.Dns.ResolverRoute switch
+            {
+                "proxy" => "经代理（正常）",
+                "direct" => "直连（DNS 可能绕过代理）",
+                "reject" => "被拒绝",
+                _ => "未知",
+            };
+            DiagnosticsText =
+                $"连接：活跃 {d.Active} / 总 {d.Total} | ↑ {Fmt(d.BytesUp)} ↓ {Fmt(d.BytesDown)}\n" +
+                $"DNS 自检：解析器路由 {d.Dns.ResolverRoute}（{dnsHint}）| fake-ip 服务 {(d.Dns.ServerEnabled ? "开" : "关")} | 池条目 {d.Dns.FakeipEntries}\n" +
+                $"崩溃取证：panic {d.Crash.PanicCount} 次" + (d.Crash.LastPanic is { } lp ? $" | 最近：{lp}" : "") + "\n" +
+                $"日志：{d.Log.File ?? "（无）"}" + (d.Log.SizeBytes is { } sz ? $"（{Fmt(sz)}）" : "");
+            Status = "诊断完成";
+        }
+        catch (Exception ex) { DiagnosticsText = $"诊断失败: {ex.Message}"; }
     }
 
     private static string Fmt(long b) => b switch
