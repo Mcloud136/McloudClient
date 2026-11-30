@@ -445,9 +445,11 @@ fn websocket_request(proxy: &Proxy, capability_secrets: &CapabilitySecrets) -> R
     };
     let host = proxy.ws_host();
     let key = generate_websocket_key()?;
+    let scheme = if proxy.tls { "wss" } else { "ws" };
+    let uri = format!("{scheme}://{host}{path}");
     let mut builder = Request::builder()
         .method("GET")
-        .uri(path.as_str())
+        .uri(uri)
         .header("Host", HeaderValue::from_str(&host)?)
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
@@ -742,6 +744,11 @@ mod tests {
         let secrets = injected_secrets();
         let request = websocket_request(&proxy, &secrets).expect("request");
         assert_eq!(request.method(), "GET");
+        assert_eq!(request.uri().scheme_str(), Some("wss"));
+        assert_eq!(
+            request.uri().authority().map(|value| value.as_str()),
+            Some("HK2.Example.COM.:443")
+        );
         assert_eq!(
             request.uri().path_and_query().expect("target").as_str(),
             "/cdn-api?x=1"
