@@ -10,7 +10,9 @@ public record NodeView(
     [property: JsonPropertyName("health_ms")] int? HealthMs,
     [property: JsonPropertyName("tcp_rtt_ms")] double? TcpRttMs,
     [property: JsonPropertyName("tcp_ok")] bool? TcpOk,
-    [property: JsonPropertyName("tcp_error")] string? TcpError);
+    [property: JsonPropertyName("tcp_error")] string? TcpError,
+    [property: JsonPropertyName("node_id")] ulong NodeId = 0,
+    [property: JsonPropertyName("ech_status")] string? EchStatus = null);
 
 public record NodeGroupView(
     [property: JsonPropertyName("name")] string Name,

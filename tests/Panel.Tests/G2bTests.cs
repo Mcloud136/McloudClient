@@ -16,6 +16,14 @@ public class ClashConverterTests
             network: ws
             tls: true
             servername: hk1.example.com
+            alpn: [http/1.1]
+            require-alpn: true
+            happy-eyeballs:
+              resolution_delay_ms: 60
+              first_address_family_count: 1
+            http-headers:
+              user_agent: McloudClient/test
+              accept_language: zh-CN
             encryption: mlkem768x25519plus.native.1rtt.TESTKEY
             ws-opts:
               path: /cdn-api
@@ -23,6 +31,7 @@ public class ClashConverterTests
                 Host: hk1.example.com
             ech-opts:
               enable: true
+              mode: strict
               query-server-name: cloudflare-ech.com
           - name: HK-2
             type: vless
@@ -144,10 +153,16 @@ public class ClashConverterTests
         Assert.Equal("ws", hk1.GetProperty("network").GetString());
         Assert.True(hk1.GetProperty("tls").GetBoolean());
         Assert.Equal("hk1.example.com", hk1.GetProperty("servername").GetString());
+        Assert.Equal("http/1.1", hk1.GetProperty("alpn")[0].GetString());
+        Assert.True(hk1.GetProperty("require-alpn").GetBoolean());
+        Assert.Equal(60, hk1.GetProperty("happy-eyeballs").GetProperty("resolution_delay_ms").GetInt32());
+        Assert.Equal("McloudClient/test", hk1.GetProperty("http-headers").GetProperty("user_agent").GetString());
+        Assert.Equal("zh-CN", hk1.GetProperty("http-headers").GetProperty("accept_language").GetString());
         Assert.StartsWith("mlkem768x25519plus", hk1.GetProperty("encryption").GetString());
         Assert.Equal("/cdn-api", hk1.GetProperty("ws-opts").GetProperty("path").GetString());
         Assert.Equal("hk1.example.com", hk1.GetProperty("ws-opts").GetProperty("headers").GetProperty("Host").GetString());
         Assert.True(hk1.GetProperty("ech-opts").GetProperty("enable").GetBoolean());
+        Assert.Equal("strict", hk1.GetProperty("ech-opts").GetProperty("mode").GetString());
         Assert.Equal("cloudflare-ech.com", hk1.GetProperty("ech-opts").GetProperty("query-server-name").GetString());
     }
 
@@ -195,6 +210,104 @@ public class ClashConverterTests
         using var doc = System.Text.Json.JsonDocument.Parse(result.ProfileJson);
         var rules = doc.RootElement.GetProperty("rules").EnumerateArray().Select(r => r.GetString()).ToList();
         Assert.Equal(new[] { "MATCH,G1" }, rules);
+    }
+}
+
+public class CapabilityConverterTests
+{
+    private const string Secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    private const string Yaml = """
+        proxies:
+          - name: HK-1
+            type: vless
+            server: hk1.example.com
+            port: 443
+            uuid: 11111111-1111-1111-1111-111111111111
+            network: ws
+            tls: true
+            capability:
+              mode: required
+              header: X-Wxmuma-Capability
+              kid: k2026-01
+              ttl_sec: 300
+              skew_sec: 120
+              node_id: 10
+              secret_ref: node-10
+              secret: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+        rules:
+          - MATCH,HK-1
+        """;
+
+    private static async Task<ClashProfileConverter.ConversionResult> Convert(bool allowPrivate)
+    {
+        var rulesDir = Path.Combine(Path.GetTempPath(), "mcloud-capability-" + Guid.NewGuid().ToString("N"));
+        try { return await ClashProfileConverter.ConvertAsync(Yaml, rulesDir, allowPrivate); }
+        finally { if (Directory.Exists(rulesDir)) Directory.Delete(rulesDir, true); }
+    }
+
+    [Fact]
+    public async Task GenericConversionDropsCapabilityAndSecret()
+    {
+        var result = await Convert(false);
+        var json = System.Text.Encoding.UTF8.GetString(result.ProfileJson);
+        Assert.Empty(result.CapabilitySecrets);
+        Assert.DoesNotContain(Secret, json);
+        Assert.DoesNotContain("capability", json);
+    }
+
+    [Fact]
+    public async Task ControlledConversionSeparatesMetadataFromSecret()
+    {
+        var result = await Convert(true);
+        var json = System.Text.Encoding.UTF8.GetString(result.ProfileJson);
+        Assert.DoesNotContain(Secret, json);
+        Assert.DoesNotContain("\"secret\"", json);
+        Assert.Contains("secret_ref", json);
+        var secret = Assert.Single(result.CapabilitySecrets);
+        Assert.Equal("node-10", secret.SecretRef);
+        Assert.Equal("k2026-01", secret.Kid);
+        Assert.Equal(Secret, secret.Secret);
+        Assert.DoesNotContain(Secret, secret.ToString());
+    }
+
+    [Fact]
+    public async Task ControlledRequiredWithoutSecretFailsClosed()
+    {
+        var yaml = Yaml.Replace("secret: " + Secret, "secret: \"\"");
+        var rulesDir = Path.Combine(Path.GetTempPath(), "mcloud-capability-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var ex = await Assert.ThrowsAsync<PanelException>(() =>
+                ClashProfileConverter.ConvertAsync(yaml, rulesDir, allowPrivateCapability: true));
+            Assert.Contains("Missing required capability secret", ex.Error.Message);
+            Assert.DoesNotContain(Secret, ex.Error.Message);
+        }
+        finally { if (Directory.Exists(rulesDir)) Directory.Delete(rulesDir, true); }
+    }
+}
+
+public class CapabilitySecretStoreTests
+{
+    [Fact]
+    public void ProtectedStoreRoundTripDoesNotExposeSecretInToString()
+    {
+        var target = "McloudClient:Test:Capability:" + Guid.NewGuid().ToString("N");
+        var secret = new CapabilitySecretRecord
+        {
+            SecretRef = "node-10",
+            Kid = "k2026-01",
+            Secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        };
+        try
+        {
+            SecretStore.SaveCapabilitySecrets(new[] { secret }, target);
+            var loaded = Assert.Single(SecretStore.LoadCapabilitySecrets(target));
+            Assert.Equal(secret.SecretRef, loaded.SecretRef);
+            Assert.Equal(secret.Kid, loaded.Kid);
+            Assert.Equal(secret.Secret, loaded.Secret);
+            Assert.DoesNotContain(secret.Secret, loaded.ToString());
+        }
+        finally { SecretStore.DeleteCapabilitySecrets(target); }
     }
 }
 

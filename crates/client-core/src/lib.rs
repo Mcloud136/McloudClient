@@ -4,6 +4,7 @@
 //! 二进制入口仍在 `main.rs`，二者共享同一套模块，避免逻辑分叉。
 
 pub mod app;
+pub mod capability;
 pub mod config;
 pub mod context;
 pub mod contract;
@@ -18,6 +19,7 @@ pub mod ipc;
 pub mod ipc_transport;
 pub mod logging;
 pub mod metrics;
+pub mod network;
 pub mod outbound;
 pub mod profile;
 pub mod protocol;

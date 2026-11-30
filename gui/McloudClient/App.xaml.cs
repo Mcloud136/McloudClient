@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using McloudClient.Core;
+using McloudClient.Panel;
 using McloudClient.Services;
 
 namespace McloudClient;
@@ -57,6 +58,23 @@ public partial class App : Application
         _ = Task.Run(async () =>
         {
             KernelReady = await _kernel.EnsureRunningAsync(PipeName);
+            if (!KernelReady) return;
+            try
+            {
+                // 内核重启后秘密不会从 managed-profile 恢复；仅从受保护存储重新注入内存。
+                await SubscriptionSync.InjectCapabilitySecretsAsync(
+                    Ipc, SecretStore.LoadCapabilitySecrets());
+            }
+            catch (Exception ex)
+            {
+                // 只记录异常类型，绝不记录 IPC 参数或秘密。
+                var logDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "McloudClient", "logs");
+                Directory.CreateDirectory(logDir);
+                File.AppendAllText(Path.Combine(logDir, "gui-crash.log"),
+                    $"{DateTimeOffset.Now:O} capability restore failed: {ex.GetType().Name}\n\n");
+            }
         });
 
         // QQ 式：启动 = 小登录框（纯 QQ 式，未登录不可用代理）

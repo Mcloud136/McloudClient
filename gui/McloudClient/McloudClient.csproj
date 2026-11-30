@@ -11,9 +11,9 @@
     <WindowsPackageType>None</WindowsPackageType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.1</Version>
-    <AssemblyVersion>0.2.1.0</AssemblyVersion>
-    <FileVersion>0.2.1.0</FileVersion>
+    <Version>0.3.0</Version>
+    <AssemblyVersion>0.3.0.0</AssemblyVersion>
+    <FileVersion>0.3.0.0</FileVersion>
     <!-- MVVM Toolkit 8.4 的 partial 属性生成器需要 preview 语言版本（CS9248 否则） -->
     <LangVersion>preview</LangVersion>
   </PropertyGroup>
@@ -21,6 +21,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.0" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <PackageReference Include="Dexcompiler.Ed25519" Version="1.0.5" />
@@ -37,7 +38,6 @@
     <EmbeddedResource Include="Panel\sec-password.txt" Condition="Exists('Panel\sec-password.txt')" />
   </ItemGroup>
   <Target Name="CheckPanelKey" BeforeTargets="BeforeBuild">
-    <Error Condition="!Exists('Panel\sec-password.txt')"
-           Text="缺少 Panel/sec-password.txt。请从 D:\wxmuma\_secrets\mcloud-panel\sec_password.txt 复制（见 docs/g2a-login-plan.md §2）。CI 用占位密钥。" />
+    <Error Condition="!Exists('Panel\sec-password.txt')" Text="缺少 Panel/sec-password.txt。请从 D:\wxmuma\_secrets\mcloud-panel\sec_password.txt 复制（见 docs/g2a-login-plan.md §2）。CI 用占位密钥。" />
   </Target>
 </Project>

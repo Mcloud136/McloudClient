@@ -1,8 +1,9 @@
-# C1 IPC 契约（v1.3，2026-11-13）
+# C1 IPC 契约（v1.4，2026-11-30）
 
 - **状态**：已实现并实机验证（`status` / `reload` / `metrics` / `node_probe` /
   `nodes` / `probe_nodes` / `select_node` + **v1.2 新增 `log_tail` / `diagnostics`**
-  + **v1.3 新增 `get_rules`**）；
+  + **v1.3 新增 `get_rules` / `apply_profile`**
+  + **v1.4 新增 `inject_capability_secrets`**）；
   **消费端已落地**：`crates/client-gui`（原生 WinUI 登录 + 四区 + NODES & BALANCE +
   日志导出；egui 面板与旧 s11b/s12b 探针已随 ADR 0005/0006 作废）
 - **代码单一事实源**：`crates/client-sidecar/src/contract.rs`（方法名、载荷、错误码）
@@ -45,6 +46,8 @@
 | `log_tail` | ✅ v1.2 新增 | 内核环形日志尾部读取，**逐行脱敏后**下发（§4.6） |
 | `diagnostics` | ✅ v1.2 新增 | 连接统计 + DNS 路由自检 + 崩溃取证字段（§4.7） |
 | `get_rules` | ✅ v1.3 新增 | 当前生效的原始规则行（按匹配顺序）+ 配置版本（§4.8） |
+| `apply_profile` | ✅ v1.3 新增 | 校验并原子发布托管 profile；落盘前剥离白名单之外字段（§4.8） |
+| `inject_capability_secrets` | ✅ v1.4 新增 | 原子替换内核内存中的 capability 秘密快照；绝不写文件（§4.9） |
 
 `IMPLEMENTED_METHODS` / `PLANNED_METHODS` 定义在 `contract.rs`，二者不允许重叠（有单测守护）。
 预研 §5 提到的 `balance_policy` 不由独立方法承担：`select_node` 负责锁定/解锁，
@@ -219,6 +222,42 @@
   `_gui_spike/run_rules.sh` + `verify_rules.ps1` **9 步 PASS**（登录→同步→非法拒绝无副作用→
   合法合并 6 规则→内核 reload 硬断言→**二次编辑替换不累积→重启回显→清空清除内核回 5**）。
 
+### 4.9 `inject_capability_secrets`（v1.4）
+
+请求：
+
+```json
+{
+  "secrets": [
+    {
+      "secret_ref": "node-10",
+      "kid": "k2026-01",
+      "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `secrets` | array | 完整替换当前快照；最多 256 项；空数组清除旧秘密 |
+| `secrets[].secret_ref` | string | 1..128 字节，仅 ASCII 字母/数字与 `-_.:` |
+| `secrets[].kid` | string | 1..64 字节，无 CR/LF/NUL |
+| `secrets[].secret` | string | Base64URL 无填充，解码后恰好 32 字节 |
+
+响应：`{ "count": usize }`，只返回数量，不回显 `secret_ref`、`kid` 或秘密。
+
+安全约束：
+
+- 命名管道 ACL **维持现状**（SYSTEM + INTERACTIVE + 当前用户），本方法不扩大授权面。
+- 秘密仅保存在内核 `CapabilitySecrets` 原子内存快照中；Rust 秘密字节 Drop 时清零。
+- 请求参数不得写日志、事件或诊断响应；实现只记录 `count`。
+- `apply_profile` 在写 `managed-profile.json` 前先反序列化为白名单 `Profile`。即使请求夹带
+  `capability.secret`，该未知字段也会被丢弃，无法落盘。
+- GUI 从 DPAPI + Credential Manager 读取秘密后通过本方法注入；内核重启后由 GUI 重新注入。
+- `required` 节点找不到 `secret_ref` 对应秘密时，客户端在 TCP/WS 握手前失败关闭；`optional`
+  缺少秘密时保持旧客户端行为；`off` 永不附带令牌。
+
 ## 5. 错误码
 
 | 码 | 触发 |
@@ -241,6 +280,7 @@
 4. GUI 若使用 WebView，`token` 不得离开 Rust 层；本契约的响应字段设计已按此约束裁剪。
 5. `probe_nodes` 是**显式调用触发的主动外连**，目标限定为配置中已登记的节点，不自动执行、不接受任意地址；响应与日志均只出现节点名。`node_probe` 的回环白名单不受影响。
 6. `nodes` / `probe_nodes` / `select_node` 的全部响应字段经单测与实机逐帧扫描守护：节点地址、端口、UUID、加密串、订阅链接一律不回显。
+7. capability 秘密只允许出现在 `inject_capability_secrets` 请求参数中；不得进入 profile、`Proxy` 的 `Debug`/`Serialize`、日志、事件、诊断响应或通用第三方订阅输出。
 
 ## 7. 版本与兼容
 
@@ -249,6 +289,8 @@
 - 快照格式与 profile schema 的兼容规则见 `docs/client-design-plan.md` §5「FA 最终验收规格」。
 - **v1.2 变更类型判定**：`log_tail` / `diagnostics` 属**纯新增方法与新增字段**，帧 `v` 保持 1
   （§7 第 1 条）。旧消费端遇到未知方法返回 `unknown_method` 的行为不变，不需要双读窗口。
+- **v1.4 变更类型判定**：`inject_capability_secrets` 为纯新增方法，帧 `v` 保持 1；旧内核返回
+  `unknown_method`，GUI 必须将注入失败视为同步失败，不得回退为把秘密写入 profile。
 
 ## 8. 验收方式
 

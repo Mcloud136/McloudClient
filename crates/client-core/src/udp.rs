@@ -202,9 +202,13 @@ impl Relay {
         let sessions = Arc::clone(&self.sessions);
         let session_key = key.clone();
         let target = target.clone();
+        let capability_secrets = self.context.capability_secrets.clone();
+        let metrics = Arc::clone(&self.context.metrics);
         tokio::spawn(async move {
             let result = match kind {
-                SessionKind::Proxy(proxy) => run_proxy(*proxy, target, rx, downlink).await,
+                SessionKind::Proxy(proxy) => {
+                    run_proxy(*proxy, target, rx, downlink, capability_secrets, metrics).await
+                }
                 SessionKind::Direct => run_direct(target, rx, downlink).await,
             };
             if let Err(error) = result {
@@ -222,8 +226,10 @@ async fn run_proxy(
     target: Target,
     mut rx: mpsc::Receiver<Vec<u8>>,
     downlink: Downlink,
+    capability_secrets: crate::capability::CapabilitySecrets,
+    metrics: Arc<crate::metrics::KernelMetrics>,
 ) -> Result<()> {
-    let (plain, pumps) = outbound::connect_proxy_udp(&proxy, &target)
+    let (plain, pumps) = outbound::connect_proxy_udp(&proxy, &target, &capability_secrets, metrics)
         .await
         .context("vless udp connect")?;
     tracing::debug!(dest = ?target, proxy = %proxy.name, "udp session established");

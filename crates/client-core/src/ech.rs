@@ -1,53 +1,108 @@
-//! ECH（Encrypted Client Hello）支持：DoH 查询 + 缓存 + 拒绝后重拉/有界降级 + 自动恢复。
-//!
-//! 防止 TLS SNI 明文泄露。CF 站点的 ECH 公钥通过 DNS HTTPS 记录发布。
-//! 握手被拒绝时：使缓存失效并强制重拉；配置变化则用新配置重试；
-//! 仍被拒绝（或配置未变）则有界降级明文保连接，并在后续周期自动尝试恢复 ECH。
+//! ECH 支持：精确域名 DoH 查询、受 DNS TTL 约束的缓存、有界重试与降级。
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use rustls::client::EchConfig;
 use rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
 use rustls_pki_types::EchConfigListBytes;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-/// 最近一次 ECH 协商状态（全局，供 IPC metrics 暴露）。
-static LAST_ECH_STATUS: AtomicU8 = AtomicU8::new(crate::metrics::ECH_UNKNOWN);
-
-/// 记录最近一次 ECH 协商状态。
-pub fn set_last_status(status: u8) {
-    LAST_ECH_STATUS.store(status, Ordering::Relaxed);
+/// 按节点保存的最终 ECH 状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EchState {
+    #[default]
+    NotOffered,
+    Accepted,
+    Rejected,
+    Grease,
+    Offered,
+    Degraded,
+    FetchFailed,
+    NoConfig,
 }
 
-/// 最近一次 ECH 协商状态编码。
+impl EchState {
+    /// 固定 IPC 字符串。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::NotOffered => "not_offered",
+            Self::Grease => "grease",
+            Self::Offered => "offered",
+            Self::Degraded => "degraded",
+            Self::FetchFailed => "fetch_failed",
+            Self::NoConfig => "no_config",
+        }
+    }
+
+    /// strict 仅允许最终 Accepted。
+    #[must_use]
+    pub const fn strict_usable(self) -> bool {
+        matches!(self, Self::Accepted)
+    }
+}
+
+/// 将 rustls 最终状态映射为固定五态。
 #[must_use]
-pub fn last_status() -> u8 {
-    LAST_ECH_STATUS.load(Ordering::Relaxed)
+pub const fn state_from_rustls(status: rustls::client::EchStatus) -> EchState {
+    match status {
+        rustls::client::EchStatus::Accepted => EchState::Accepted,
+        rustls::client::EchStatus::Rejected => EchState::Rejected,
+        rustls::client::EchStatus::NotOffered => EchState::NotOffered,
+        rustls::client::EchStatus::Grease => EchState::Grease,
+        rustls::client::EchStatus::Offered => EchState::Offered,
+    }
 }
 
-/// ECH 缓存刷新间隔（测试可用 MCLOUD_ECH_TTL_SECS 覆盖）。
+/// ECH 获取失败的固定内部类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FetchError {
+    #[error("ECH DoH fetch failed")]
+    FetchFailed,
+    #[error("ECH config missing")]
+    NoConfig,
+}
+
+/// 缓存最大刷新间隔。
 fn refresh_interval() -> Duration {
     std::env::var("MCLOUD_ECH_TTL_SECS")
         .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|value| value.parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(300))
 }
 
-/// 拒绝后强制重拉的冷却间隔，防止 DoH 风暴。
+/// 强制重拉冷却，防止 DoH 风暴。
 const REFETCH_COOLDOWN: Duration = Duration::from_secs(10);
 
-/// 缓存条目：原始 ECH 字节（供比较）+ 解析后的 config + 获取时间。
 struct CacheEntry {
     raw: Vec<u8>,
     config: EchConfig,
     fetched_at: Instant,
+    ttl: Duration,
 }
 
-/// 单域名状态：缓存 + 降级截止 + 上次重拉时间。
+impl CacheEntry {
+    fn is_valid(&self, now: Instant, maximum_ttl: Duration) -> bool {
+        cache_ttl_is_valid(self.fetched_at, self.ttl, now, maximum_ttl)
+    }
+}
+
+fn cache_ttl_is_valid(
+    fetched_at: Instant,
+    ttl: Duration,
+    now: Instant,
+    maximum_ttl: Duration,
+) -> bool {
+    now.saturating_duration_since(fetched_at) < ttl.min(maximum_ttl)
+}
+
 #[derive(Default)]
 struct DomainState {
     cache: Option<CacheEntry>,
@@ -55,132 +110,258 @@ struct DomainState {
     last_refetch: Option<Instant>,
 }
 
-/// 全局 ECH 状态（按 query_server_name 分键）。
+/// 按精确查询域名隔离的缓存与降级状态。
 static ECH_STATE: Mutex<Option<Vec<(String, DomainState)>>> = Mutex::const_new(None);
 
-/// 使指定域名的缓存失效（握手被拒绝时调用），下次获取强制重拉。
+/// 使指定域名的缓存失效。
 pub async fn invalidate(query_name: &str) {
     let mut guard = ECH_STATE.lock().await;
     if let Some(entries) = guard.as_mut()
-        && let Some((_, st)) = entries.iter_mut().find(|(n, _)| n == query_name)
+        && let Some((_, state)) = entries.iter_mut().find(|(name, _)| name == query_name)
     {
-        st.cache = None;
+        state.cache = None;
     }
 }
 
-/// 获取指定域名的 ECH config。
-/// `force` 为 true 时绕过缓存强制重拉（受冷却限制）。
-/// 返回 None 表示应降级为普通 TLS（DoH 失败或处于降级窗口）。
-pub async fn get_ech_config(query_name: &str, force: bool) -> Option<EchConfig> {
+/// 获取 ECH config。`Ok(None)` 表示处于 auto 降级窗口。
+///
+/// # Errors
+///
+/// DoH 失败或没有 ECH 参数时返回固定类别，绝不把任意错误文本用于指标标签。
+pub async fn get_ech_config(
+    query_name: &str,
+    force: bool,
+) -> Result<Option<EchConfig>, FetchError> {
     let mut guard = ECH_STATE.lock().await;
     let entries = guard.get_or_insert_with(Vec::new);
-    if !entries.iter().any(|(n, _)| n == query_name) {
+    if !entries.iter().any(|(name, _)| name == query_name) {
         entries.push((query_name.to_owned(), DomainState::default()));
     }
-    let st = entries
+    let state = entries
         .iter_mut()
-        .find(|(n, _)| n == query_name)
-        .map(|(_, s)| s)
-        .expect("entry inserted above");
-
+        .find(|(name, _)| name == query_name)
+        .map(|(_, state)| state)
+        .ok_or(FetchError::NoConfig)?;
     let now = Instant::now();
+    let maximum_ttl = refresh_interval();
 
-    // 降级窗口内：直接明文（不尝试 ECH），窗口过期后自动恢复尝试。
-    if let Some(until) = st.degraded_until {
+    if let Some(until) = state.degraded_until {
         if now < until {
-            return None;
+            return Ok(None);
         }
-        st.degraded_until = None;
+        state.degraded_until = None;
     }
-
-    // 缓存有效且非强制：直接返回。
-    if !force
-        && let Some(c) = &st.cache
-        && c.fetched_at.elapsed() < refresh_interval()
+    if let Some(cache) = &state.cache
+        && !cache.is_valid(now, maximum_ttl)
     {
-        return Some(c.config.clone());
+        state.cache = None;
     }
-
-    // 强制重拉受冷却限制；冷却内返回旧缓存（若有）。
+    if !force
+        && let Some(cache) = &state.cache
+        && cache.is_valid(now, maximum_ttl)
+    {
+        return Ok(Some(cache.config.clone()));
+    }
     if force
-        && let Some(last) = st.last_refetch
+        && let Some(last) = state.last_refetch
         && last.elapsed() < REFETCH_COOLDOWN
     {
-        return st.cache.as_ref().map(|c| c.config.clone());
+        return Ok(state.cache.as_ref().map(|cache| cache.config.clone()));
     }
     if force {
-        st.last_refetch = Some(now);
+        state.last_refetch = Some(now);
     }
 
     match fetch_ech_config(query_name).await {
-        Ok((raw, config)) => {
-            st.cache = Some(CacheEntry {
-                raw,
-                config: config.clone(),
+        Ok(fetched) => {
+            let config = fetched.config.clone();
+            state.cache = Some(CacheEntry {
+                raw: fetched.raw,
+                config: fetched.config,
                 fetched_at: now,
+                ttl: fetched.ttl,
             });
             tracing::info!(query_name, "ECH config fetched");
-            Some(config)
+            Ok(Some(config))
         }
         Err(error) => {
-            tracing::warn!(query_name, error = ?error, "ECH DoH fetch failed, falling back to plain TLS");
-            st.cache.as_ref().map(|c| c.config.clone())
+            tracing::warn!(query_name, ?error, "ECH config fetch failed");
+            Err(error)
         }
     }
 }
 
-/// 返回当前缓存的原始 ECH 字节（供重拉后比较配置是否变化）。
+/// 返回当前缓存的原始 ECH 字节，用于判断重拉后是否变化。
 pub async fn raw_of(query_name: &str) -> Option<Vec<u8>> {
     let guard = ECH_STATE.lock().await;
     guard
-        .as_ref()
-        .and_then(|e| e.iter().find(|(n, _)| n == query_name))
-        .and_then(|(_, s)| s.cache.as_ref())
-        .map(|c| c.raw.clone())
+        .as_ref()?
+        .iter()
+        .find(|(name, _)| name == query_name)
+        .and_then(|(_, state)| state.cache.as_ref())
+        .map(|cache| cache.raw.clone())
 }
 
-/// 进入有界降级窗口：期间明文保连接，窗口过期后自动恢复尝试 ECH。
+/// 进入有界降级窗口；窗口过期后自动恢复尝试。
 pub async fn degrade(query_name: &str) {
     let mut guard = ECH_STATE.lock().await;
     if let Some(entries) = guard.as_mut()
-        && let Some((_, st)) = entries.iter_mut().find(|(n, _)| n == query_name)
+        && let Some((_, state)) = entries.iter_mut().find(|(name, _)| name == query_name)
     {
-        st.degraded_until = Some(Instant::now() + refresh_interval());
+        state.degraded_until = Some(Instant::now() + refresh_interval());
     }
 }
 
-/// DoH 查询 HTTPS 记录，提取 ech 参数，返回 (原始字节, EchConfig)。
-async fn fetch_ech_config(query_name: &str) -> Result<(Vec<u8>, EchConfig)> {
-    // 测试覆盖：MCLOUD_DOH_OVERRIDE 指向本地 DoH（用于模拟 ECH Rejected）。
+#[derive(Debug)]
+struct FetchedEch {
+    raw: Vec<u8>,
+    config: EchConfig,
+    ttl: Duration,
+}
+
+/// 解析 DoH JSON，并取包含 ECH 的 HTTPS Answer 的最小 TTL。
+fn parse_ech_response(body: &[u8]) -> Result<FetchedEch> {
+    let body: serde_json::Value = serde_json::from_slice(body).context("parse DoH JSON")?;
+    let answers = body
+        .get("Answer")
+        .and_then(|answers| answers.as_array())
+        .ok_or(FetchError::NoConfig)?;
+    let mut minimum_ttl: Option<u64> = None;
+    let mut found = None;
+    for answer in answers {
+        let data = answer
+            .get("data")
+            .and_then(|data| data.as_str())
+            .unwrap_or("");
+        let Some(start) = data.find("ech=\"") else {
+            continue;
+        };
+        let rest = &data[start + 5..];
+        let Some(end) = rest.find('"') else {
+            return Err(anyhow::anyhow!("unterminated ech parameter"));
+        };
+        let ttl = answer
+            .get("TTL")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or(FetchError::FetchFailed)?;
+        minimum_ttl = Some(minimum_ttl.map_or(ttl, |current| current.min(ttl)));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&rest[..end])
+            .context("decode ech base64")?;
+        let config = EchConfig::new(
+            EchConfigListBytes::from(bytes.clone()),
+            ALL_SUPPORTED_SUITES,
+        )
+        .context("build EchConfig")?;
+        found = Some((bytes, config));
+    }
+    let (raw, config) = found.ok_or(FetchError::NoConfig)?;
+    let ttl = minimum_ttl.ok_or(FetchError::FetchFailed)?;
+    Ok(FetchedEch {
+        raw,
+        config,
+        ttl: Duration::from_secs(ttl),
+    })
+}
+
+async fn fetch_ech_config(query_name: &str) -> Result<FetchedEch, FetchError> {
     let base = std::env::var("MCLOUD_DOH_OVERRIDE")
         .unwrap_or_else(|_| "https://dns.alidns.com/resolve".to_owned());
     let url = format!("{base}?name={query_name}&type=HTTPS");
-    let response = crate::fetch::fetch_url(&url)
-        .await
-        .context("DoH HTTPS query")?;
-    let body: serde_json::Value = serde_json::from_slice(&response).context("parse DoH JSON")?;
+    let response = crate::fetch::fetch_url(&url).await.map_err(|error| {
+        tracing::warn!(query_name, %error, "ECH DoH request failed");
+        FetchError::FetchFailed
+    })?;
+    parse_ech_response(&response).map_err(|error| {
+        if error.downcast_ref::<FetchError>() == Some(&FetchError::NoConfig) {
+            FetchError::NoConfig
+        } else {
+            tracing::warn!(query_name, %error, "ECH DoH response invalid");
+            FetchError::FetchFailed
+        }
+    })
+}
 
-    let answers = body
-        .get("Answer")
-        .and_then(|a| a.as_array())
-        .context("DoH response has no Answer")?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    for answer in answers {
-        let data = answer.get("data").and_then(|d| d.as_str()).unwrap_or("");
-        if let Some(start) = data.find("ech=\"") {
-            let rest = &data[start + 5..];
-            if let Some(end) = rest.find('"') {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(&rest[..end])
-                    .context("decode ech base64")?;
-                let config = EchConfig::new(
-                    EchConfigListBytes::from(bytes.clone()),
-                    ALL_SUPPORTED_SUITES,
-                )
-                .context("build EchConfig")?;
-                return Ok((bytes, config));
-            }
+    #[test]
+    fn strict_only_accepts_final_accepted_state() {
+        for state in [
+            EchState::Accepted,
+            EchState::Rejected,
+            EchState::NotOffered,
+            EchState::Grease,
+            EchState::Offered,
+            EchState::Degraded,
+            EchState::FetchFailed,
+            EchState::NoConfig,
+        ] {
+            assert_eq!(state.strict_usable(), state == EchState::Accepted);
         }
     }
-    bail!("no ech parameter in HTTPS record for {query_name}")
+
+    #[test]
+    fn rustls_statuses_map_to_five_states() {
+        assert_eq!(
+            state_from_rustls(rustls::client::EchStatus::Accepted),
+            EchState::Accepted
+        );
+        assert_eq!(
+            state_from_rustls(rustls::client::EchStatus::Rejected),
+            EchState::Rejected
+        );
+        assert_eq!(
+            state_from_rustls(rustls::client::EchStatus::NotOffered),
+            EchState::NotOffered
+        );
+        assert_eq!(
+            state_from_rustls(rustls::client::EchStatus::Grease),
+            EchState::Grease
+        );
+        assert_eq!(
+            state_from_rustls(rustls::client::EchStatus::Offered),
+            EchState::Offered
+        );
+    }
+
+    #[test]
+    fn cache_ttl_never_exceeds_answer_ttl() {
+        let fetched_at = Instant::now();
+        assert!(cache_ttl_is_valid(
+            fetched_at,
+            Duration::from_secs(2),
+            fetched_at,
+            Duration::from_secs(300),
+        ));
+        assert!(!cache_ttl_is_valid(
+            fetched_at,
+            Duration::from_secs(2),
+            fetched_at,
+            Duration::ZERO,
+        ));
+        assert!(!cache_ttl_is_valid(
+            fetched_at,
+            Duration::from_secs(2),
+            fetched_at + Duration::from_secs(3),
+            Duration::from_secs(300),
+        ));
+    }
+
+    #[test]
+    fn missing_answer_is_no_config_and_missing_ttl_is_fetch_failed() {
+        assert_eq!(
+            parse_ech_response(br#"{"Answer":[]}"#)
+                .unwrap_err()
+                .downcast_ref::<FetchError>(),
+            Some(&FetchError::NoConfig)
+        );
+        assert_eq!(
+            parse_ech_response(br#"{"Answer":[{"data":"ech=\"AAAA\""}]}"#)
+                .unwrap_err()
+                .downcast_ref::<FetchError>(),
+            Some(&FetchError::FetchFailed)
+        );
+    }
 }

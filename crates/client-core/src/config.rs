@@ -122,6 +122,11 @@ impl Config {
                 headers: HashMap::from([("Host".to_owned(), ws_host)]),
             }),
             ech_opts: None,
+            alpn: Vec::new(),
+            require_alpn: false,
+            happy_eyeballs: None,
+            http_headers: crate::profile::HttpHeaders::default(),
+            capability: None,
             skip_cert_verify: self.insecure,
         };
         Ok(Profile {

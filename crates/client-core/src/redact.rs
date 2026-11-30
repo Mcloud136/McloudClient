@@ -183,6 +183,18 @@ mod tests {
     }
 
     #[test]
+    fn redacts_capability_secret_and_token() {
+        let redactor = Redactor::from_literals(vec![]);
+        let secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        let token = "v1.AQhrMjAyNi0wMQAAAAoDR0VUA3dzcwAPaGsyLmV4YW1wbGUuY29tAAwvY2RuLWFwaT94PTEQAAECAwQFBgcICQoLDA0ODwAAAABrDMkAAAAAAGsMyiwQ8PHy8_T19vf4-fr7_P3-_w.W0UBcECv5kBsONuFMxaNjBGcensSx1ydRsFUCrba578";
+        let output = redactor.redact(&format!("secret={secret} capability={token}"));
+        assert!(!output.contains(secret));
+        assert!(!output.contains("AQhrMjAyNi0wMQ"));
+        assert!(!output.contains("W0UBcECv5kBsONuFMxaNjBGcensSx1ydRsFUCrba578"));
+        assert!(output.contains("[REDACTED-KEY]"));
+    }
+
+    #[test]
     fn keeps_benign_lines_intact() {
         let r = Redactor::from_literals(vec![]);
         let line = "2026-11-12T20:16:37.462924Z  INFO client_core::app: router ready rules=4";

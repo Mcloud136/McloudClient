@@ -1,6 +1,6 @@
 [package]
 name = "client-core"
-version = "0.1.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -41,6 +41,7 @@ tracing = "0.1.44"
 tracing-appender = "0.2.3"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 uuid = { version = "1.29.2", features = ["serde", "v4"] }
+zeroize = { version = "1.9.1", features = ["derive"] }
 # 复用节点服务端仓库的共享协议 crate（VLESS 帧 + mlkem 握手）。
 # 以 tag 固定版本，保证仓库可独立构建。
 v2node-proto = { git = "https://github.com/Mcloud136/v2node-rust", tag = "v0.2.1", version = "0.1.0" }

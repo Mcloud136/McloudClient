@@ -17,12 +17,13 @@ use crate::{
     EventSink, Handler, IpcError,
     contract::{
         DEFAULT_LOG_TAIL_LINES, ERR_FORBIDDEN_TARGET, ERR_INVALID_PARAMS, ERR_UNKNOWN_GROUP,
-        ERR_UNKNOWN_METHOD, ERR_UNKNOWN_NODE, LogTailParams, LogTailResult, MAX_LOG_TAIL_LINES,
+        ERR_UNKNOWN_METHOD, ERR_UNKNOWN_NODE, InjectCapabilitySecretsParams,
+        InjectCapabilitySecretsResult, LogTailParams, LogTailResult, MAX_LOG_TAIL_LINES,
         MAX_PROBE_TIMEOUT_MS, METHOD_APPLY_PROFILE, METHOD_DIAGNOSTICS, METHOD_GET_RULES,
-        METHOD_LOG_TAIL, METHOD_METRICS, METHOD_NODE_PROBE, METHOD_NODES, METHOD_PROBE_NODES,
-        METHOD_RELOAD, METHOD_SELECT_NODE, METHOD_STATUS, NodeProbeOutcome, NodeProbeParams,
-        NodeProbeResult, ProbeNodesParams, ProbeNodesResult, RulesView, SelectNodeParams,
-        SelectNodeResult, is_loopback_target,
+        METHOD_INJECT_CAPABILITY_SECRETS, METHOD_LOG_TAIL, METHOD_METRICS, METHOD_NODE_PROBE,
+        METHOD_NODES, METHOD_PROBE_NODES, METHOD_RELOAD, METHOD_SELECT_NODE, METHOD_STATUS,
+        NodeProbeOutcome, NodeProbeParams, NodeProbeResult, ProbeNodesParams, ProbeNodesResult,
+        RulesView, SelectNodeParams, SelectNodeResult, is_loopback_target,
     },
 };
 use arc_swap::ArcSwap;
@@ -35,6 +36,7 @@ use tokio::net::TcpStream;
 use crate::{
     context::AppContext,
     geo::GeoData,
+    profile::Profile,
     redact, reload,
     router::{Route, SelectionError},
     rules::Target,
@@ -109,7 +111,14 @@ impl KernelHandler {
             code: ERR_INVALID_PARAMS.to_owned(),
             message: "missing 'profile' field".to_owned(),
         })?;
-        let bytes = serde_json::to_vec(profile_value).map_err(|error| IpcError::Remote {
+        // 只允许白名单 Profile 字段落盘。即使调用方在 capability 内夹带 secret，
+        // serde 也会忽略该未知字段，从根源上阻止 managed-profile.json 泄露秘密。
+        let profile: Profile =
+            serde_json::from_value(profile_value.clone()).map_err(|error| IpcError::Remote {
+                code: ERR_INVALID_PARAMS.to_owned(),
+                message: format!("parse profile: {error}"),
+            })?;
+        let bytes = serde_json::to_vec(&profile).map_err(|error| IpcError::Remote {
             code: ERR_INVALID_PARAMS.to_owned(),
             message: format!("serialize profile: {error}"),
         })?;
@@ -163,6 +172,30 @@ impl KernelHandler {
         Ok(json!({ "version": version, "rules": rules }))
     }
 
+    /// 原子替换内存中的 capability 秘密快照；绝不写文件、不回显秘密。
+    fn inject_capability_secrets(&self, params: Value) -> Result<Value, IpcError> {
+        let params: InjectCapabilitySecretsParams =
+            serde_json::from_value(params).map_err(|error| IpcError::Remote {
+                code: ERR_INVALID_PARAMS.to_owned(),
+                message: format!("parse capability secrets: {error}"),
+            })?;
+        let count = self
+            .context
+            .capability_secrets
+            .replace(params.secrets)
+            .map_err(|error| IpcError::Remote {
+                code: ERR_INVALID_PARAMS.to_owned(),
+                message: error.to_string(),
+            })?;
+        tracing::info!(count, "capability secrets injected");
+        serde_json::to_value(InjectCapabilitySecretsResult { count }).map_err(|error| {
+            IpcError::Remote {
+                code: "serialize_failed".to_owned(),
+                message: error.to_string(),
+            }
+        })
+    }
+
     fn status_body(&self, detail: bool) -> Value {
         let mut body = json!({
             "rules": self.context.router().rule_count(),
@@ -182,6 +215,7 @@ impl KernelHandler {
     /// 内核内部状态；不回显订阅地址与 token。
     fn metrics_body(&self) -> Value {
         let (total, active, up, down) = self.context.metrics.snapshot();
+        let connection_metrics = self.context.metrics.connection_snapshot();
         json!({
             "uptime_s": self.started.elapsed().as_secs(),
             "rules": self.context.router().rule_count(),
@@ -195,12 +229,8 @@ impl KernelHandler {
                 reload::Source::File(_) => "file",
                 reload::Source::Url(_) => "url",
             },
-            "ech_status": match crate::ech::last_status() {
-                crate::metrics::ECH_ACCEPTED => "accepted",
-                crate::metrics::ECH_REJECTED => "rejected",
-                crate::metrics::ECH_NOT_OFFERED => "not_offered",
-                _ => "unknown",
-            },
+            "node_ech_status": connection_metrics.node_ech_status.clone(),
+            "connection_metrics": connection_metrics,
         })
     }
 
@@ -317,8 +347,23 @@ impl KernelHandler {
     /// 策略组与节点的可观测快照（不含节点地址与凭据）。
     fn nodes_body(&self) -> Result<Value, IpcError> {
         let mut snapshot = self.context.router().node_snapshot();
+        let ech_status = self.context.metrics.connection_snapshot().node_ech_status;
         if let Ok(cache) = self.probe_cache.lock() {
             for node in &mut snapshot.nodes {
+                node.ech_status =
+                    ech_status
+                        .get(&node.node_id.to_string())
+                        .map(|status| match status.as_str() {
+                            "accepted" => crate::ech::EchState::Accepted,
+                            "rejected" => crate::ech::EchState::Rejected,
+                            "not_offered" => crate::ech::EchState::NotOffered,
+                            "grease" => crate::ech::EchState::Grease,
+                            "offered" => crate::ech::EchState::Offered,
+                            "degraded" => crate::ech::EchState::Degraded,
+                            "fetch_failed" => crate::ech::EchState::FetchFailed,
+                            "no_config" => crate::ech::EchState::NoConfig,
+                            _ => crate::ech::EchState::NotOffered,
+                        });
                 if let Some(outcome) = cache.get(&node.name) {
                     node.tcp_ok = Some(outcome.reachable);
                     node.tcp_rtt_ms = outcome.rtt_ms;
@@ -536,6 +581,7 @@ impl Handler for KernelHandler {
             METHOD_DIAGNOSTICS => Ok(self.diagnostics()),
             METHOD_GET_RULES => self.get_rules(),
             METHOD_APPLY_PROFILE => self.apply_profile(params).await,
+            METHOD_INJECT_CAPABILITY_SECRETS => self.inject_capability_secrets(params),
             other => Err(IpcError::Remote {
                 code: ERR_UNKNOWN_METHOD.to_owned(),
                 message: format!("unknown method: {other}"),
@@ -614,4 +660,112 @@ pub fn spawn(
     _env: KernelEnv,
 ) {
     tracing::warn!("--ipc-pipe is only supported on Windows");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dns::FakeIp, geo::GeoData, reload, router::Route, rules::Target};
+
+    const SECRET: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    fn test_handler() -> (KernelHandler, Arc<AppContext>, PathBuf) {
+        let geo = Arc::new(GeoData::default());
+        let router = reload::build_router(
+            br#"{"proxies":[],"proxy-groups":[],"rules":["MATCH,DIRECT"]}"#,
+            Arc::clone(&geo),
+        )
+        .expect("router");
+        let context = AppContext::new(router, Arc::new(FakeIp::default()));
+        let mut handler = KernelHandler::new(
+            Arc::clone(&context),
+            reload::Source::File(PathBuf::from("unused.json")),
+            geo,
+            KernelEnv {
+                log_path: None,
+                dns_enabled: false,
+            },
+        );
+        let path = std::env::temp_dir().join(format!(
+            "mcloud-capability-{}-{}.json",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        handler.managed_path = path.clone();
+        (handler, context, path)
+    }
+
+    #[tokio::test]
+    async fn capability_secret_injection_is_memory_only_and_redacted() {
+        let (handler, context, path) = test_handler();
+        let params = json!({
+            "secrets": [{
+                "secret_ref": "node-10",
+                "kid": "k2026-01",
+                "secret": SECRET
+            }]
+        });
+        let result = handler
+            .handle(METHOD_INJECT_CAPABILITY_SECRETS, params)
+            .await
+            .expect("inject");
+        assert_eq!(result, json!({"count": 1}));
+        assert_eq!(context.capability_secrets.len(), 1);
+        assert!(!result.to_string().contains(SECRET));
+        assert!(
+            !format!(
+                "{:?}",
+                context.capability_secrets.get("node-10").expect("secret")
+            )
+            .contains(SECRET)
+        );
+        assert!(!path.exists());
+
+        let before = context.capability_secrets.len();
+        let error = handler
+            .handle(
+                METHOD_INJECT_CAPABILITY_SECRETS,
+                json!({"secrets": [{"secret_ref":"bad ref","kid":"k","secret":SECRET}]}),
+            )
+            .await
+            .expect_err("invalid injection");
+        assert!(!error.to_string().contains(SECRET));
+        assert_eq!(context.capability_secrets.len(), before);
+    }
+
+    #[tokio::test]
+    async fn apply_profile_strips_secret_before_managed_file_write() {
+        let (handler, context, path) = test_handler();
+        let profile = json!({
+            "proxies": [{
+                "name": "hk2", "type": "vless", "server": "hk2.example.com", "port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111", "network": "ws", "tls": true,
+                "capability": {
+                    "mode": "required", "header": "X-Wxmuma-Capability", "kid": "k2026-01",
+                    "ttl_sec": 300, "skew_sec": 120, "node_id": 10,
+                    "secret_ref": "node-10", "secret": SECRET
+                }
+            }],
+            "proxy-groups": [],
+            "rules": ["MATCH,hk2"]
+        });
+        handler
+            .handle(METHOD_APPLY_PROFILE, json!({"profile": profile}))
+            .await
+            .expect("apply");
+        let bytes = std::fs::read(&path).expect("read managed profile");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(!text.contains(SECRET));
+        assert!(!text.contains("\"secret\""));
+        assert!(text.contains("secret_ref"));
+        let Route::Proxy(proxy) = context
+            .router()
+            .route(&Target::Domain("example.com".to_owned()))
+            .expect("route")
+        else {
+            panic!("expected proxy route");
+        };
+        assert!(!format!("{proxy:?}").contains(SECRET));
+        let _ = std::fs::remove_file(path);
+    }
 }

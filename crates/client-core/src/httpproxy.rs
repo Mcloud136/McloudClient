@@ -65,11 +65,17 @@ pub async fn serve(mut stream: TcpStream, context: Arc<AppContext>) -> Result<()
     let connected = match route {
         Route::Proxy(proxy) => {
             tracing::debug!(dest = ?rule_target, proxy = %proxy.name, "http proxy route");
-            outbound::connect_proxy(&proxy, &target).await
+            outbound::connect_proxy(
+                &proxy,
+                &target,
+                &context.capability_secrets,
+                Arc::clone(&context.metrics),
+            )
+            .await
         }
         Route::Direct => {
             tracing::debug!(dest = ?rule_target, "http proxy direct");
-            outbound::connect_direct(&target)
+            outbound::connect_direct(&target, Arc::clone(&context.metrics))
                 .await
                 .map(|stream| (stream, Vec::new()))
         }

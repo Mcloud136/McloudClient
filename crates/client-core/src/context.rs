@@ -15,7 +15,9 @@ use arc_swap::ArcSwap;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
-use crate::{dns::FakeIp, health, metrics::KernelMetrics, router::Router};
+use crate::{
+    capability::CapabilitySecrets, dns::FakeIp, health, metrics::KernelMetrics, router::Router,
+};
 
 /// 进程内共享状态。
 pub struct AppContext {
@@ -24,6 +26,8 @@ pub struct AppContext {
     pub fakeip: Arc<FakeIp>,
     /// 连接与字节计数器，供 IPC `metrics` 读取。
     pub metrics: Arc<KernelMetrics>,
+    /// capability 秘密仅驻留内存；按 secret_ref 原子替换，绝不写 profile。
+    pub capability_secrets: CapabilitySecrets,
     health_tasks: Mutex<Vec<JoinHandle<()>>>,
     /// 配置变更临界区：覆盖 IPC reload/apply_profile 与定时 reload。
     config_change: AsyncMutex<()>,
@@ -37,6 +41,7 @@ impl AppContext {
             router: ArcSwap::from_pointee(router),
             fakeip,
             metrics: Arc::new(KernelMetrics::default()),
+            capability_secrets: CapabilitySecrets::default(),
             health_tasks: Mutex::new(Vec::new()),
             config_change: AsyncMutex::new(()),
         });

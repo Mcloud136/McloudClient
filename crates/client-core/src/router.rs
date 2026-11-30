@@ -266,6 +266,7 @@ impl Router {
             .proxies
             .values()
             .map(|proxy| NodeView {
+                node_id: proxy.node_key(),
                 name: proxy.name.clone(),
                 health_ms: health.get(&proxy.name).copied().flatten(),
                 ..NodeView::default()
@@ -447,7 +448,10 @@ fn validate_proxy(proxy: &Proxy) -> Result<()> {
             proxy.network
         );
     }
-    Ok(())
+    if let Some(capability) = &proxy.capability {
+        capability.validate()?;
+    }
+    proxy.validate()
 }
 
 /// 把 `RULE-SET` 展开成具体规则；其他规则原样返回。
@@ -526,6 +530,11 @@ mod tests {
                 headers: HashMap::new(),
             }),
             ech_opts: None,
+            alpn: Vec::new(),
+            require_alpn: false,
+            happy_eyeballs: None,
+            http_headers: crate::profile::HttpHeaders::default(),
+            capability: None,
             skip_cert_verify: false,
         }
     }

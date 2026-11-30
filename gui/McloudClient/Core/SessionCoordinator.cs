@@ -158,6 +158,15 @@ public sealed class SessionCoordinator : IDisposable
     public void Logout()
     {
         _auth.Logout();
+        var ipc = Ipc;
+        if (ipc != null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await SubscriptionSync.InjectCapabilitySecretsAsync(ipc, Array.Empty<CapabilitySecretRecord>()); }
+                catch { /* 登出仍继续；内核进程退出或下次启动也会清空内存 */ }
+            });
+        }
         _cachedAccount = null;
         _lastError = null;
         _autoSynced = false;

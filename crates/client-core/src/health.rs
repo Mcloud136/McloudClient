@@ -107,7 +107,7 @@ async fn run_group(context: Arc<AppContext>, spec: HealthSpec) {
     loop {
         ticker.tick().await;
         for proxy in &spec.members {
-            let latency = probe(proxy, &endpoint).await;
+            let latency = probe(&context, proxy, &endpoint).await;
             // 每次取当前路由器：配置重载后旧任务会被中止，这里只是兜底。
             context.router().set_health(&proxy.name, latency);
             match latency {
@@ -123,14 +123,22 @@ async fn run_group(context: Arc<AppContext>, spec: HealthSpec) {
 }
 
 /// 经指定节点请求探测地址，返回端到端耗时（毫秒）。
-async fn probe(proxy: &Proxy, endpoint: &Endpoint) -> Option<u32> {
+async fn probe(context: &AppContext, proxy: &Proxy, endpoint: &Endpoint) -> Option<u32> {
     let target = Target {
         addr: TargetAddr::Domain(endpoint.host.clone()),
         port: endpoint.port,
     };
     let started = Instant::now();
-    let Ok(Ok((stream, pumps))) =
-        timeout(PROBE_TIMEOUT, outbound::connect_proxy(proxy, &target)).await
+    let Ok(Ok((stream, pumps))) = timeout(
+        PROBE_TIMEOUT,
+        outbound::connect_proxy(
+            proxy,
+            &target,
+            &context.capability_secrets,
+            Arc::clone(&context.metrics),
+        ),
+    )
+    .await
     else {
         return None;
     };

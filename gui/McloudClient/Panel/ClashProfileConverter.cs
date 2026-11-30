@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using YamlDotNet.Serialization;
 
@@ -15,19 +16,31 @@ namespace McloudClient.Panel;
 /// </summary>
 public static class ClashProfileConverter
 {
-    /// <summary>转换结果：profile JSON 字节 + 统计。</summary>
-    public sealed record ConversionResult(byte[] ProfileJson, int ProxyCount, int GroupCount, int RuleCount, int SkippedProxies);
+    /// <summary>转换结果：profile JSON 字节 + 统计；秘密只在独立内存列表中，不在 ProfileJson。</summary>
+    public sealed record ConversionResult(byte[] ProfileJson, int ProxyCount, int GroupCount, int RuleCount, int SkippedProxies)
+    {
+        public IReadOnlyList<CapabilitySecretRecord> CapabilitySecrets { get; init; } = [];
+    }
 
     /// <summary>
     /// 转换 Clash YAML。rulesDir 为 rule-provider payload 落盘目录（绝对路径）。
     /// </summary>
-    public static async Task<ConversionResult> ConvertAsync(string yaml, string rulesDir, CancellationToken ct = default)
+    public static async Task<ConversionResult> ConvertAsync(string yaml, string rulesDir, CancellationToken ct = default) =>
+        await ConvertAsync(yaml, rulesDir, allowPrivateCapability: false, ct);
+
+    /// <summary>
+    /// 转换 Clash YAML。仅 authenticated self-client subscription 可显式允许私有 capability；
+    /// 通用第三方配置默认忽略整段 capability，绝不输出秘密。
+    /// </summary>
+    public static async Task<ConversionResult> ConvertAsync(
+        string yaml, string rulesDir, bool allowPrivateCapability, CancellationToken ct = default)
     {
         var deserializer = new DeserializerBuilder().Build();
         var root = deserializer.Deserialize<Dictionary<object, object?>>(yaml)
             ?? throw new PanelException(new PanelError(PanelErrorCategory.Server, "订阅内容为空"));
 
-        var proxies = ConvertProxies(root, out var skipped);
+        var capabilitySecrets = new List<CapabilitySecretRecord>();
+        var proxies = ConvertProxies(root, allowPrivateCapability, capabilitySecrets, out var skipped);
         var proxyNames = proxies.Select(p => (string)p["name"]!).ToHashSet(StringComparer.Ordinal);
         var groups = ConvertGroups(root, proxyNames);
         var groupNames = groups.Select(g => (string)g["name"]!).ToHashSet(StringComparer.Ordinal);
@@ -48,10 +61,15 @@ public static class ClashProfileConverter
             ["rules"] = rules,
         };
         var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(profile);
-        return new ConversionResult(json, proxies.Count, groups.Count, rules.Count, skipped);
+        return new ConversionResult(json, proxies.Count, groups.Count, rules.Count, skipped)
+        {
+            CapabilitySecrets = capabilitySecrets,
+        };
     }
 
-    private static List<Dictionary<string, object?>> ConvertProxies(Dictionary<object, object?> root, out int skipped)
+    private static List<Dictionary<string, object?>> ConvertProxies(
+        Dictionary<object, object?> root, bool allowPrivateCapability,
+        List<CapabilitySecretRecord> capabilitySecrets, out int skipped)
     {
         skipped = 0;
         var result = new List<Dictionary<string, object?>>();
@@ -78,6 +96,14 @@ public static class ClashProfileConverter
                 proxy["encryption"] = encv;
             if (Bool(p.GetValueOrDefault("skip-cert-verify")))
                 proxy["skip-cert-verify"] = true;
+            if (p.GetValueOrDefault("alpn") is List<object?> alpn)
+                proxy["alpn"] = alpn.Select(Str).ToList();
+            if (p.GetValueOrDefault("require-alpn") is { } requireAlpn)
+                proxy["require-alpn"] = Bool(requireAlpn);
+            if (p.GetValueOrDefault("happy-eyeballs") is Dictionary<object, object?> happyEyeballs)
+                proxy["happy-eyeballs"] = ConvertHappyEyeballs(happyEyeballs);
+            if (p.GetValueOrDefault("http-headers") is Dictionary<object, object?> policy)
+                proxy["http-headers"] = ConvertHttpHeaders(policy);
 
             if (p.GetValueOrDefault("ws-opts") is Dictionary<object, object?> ws)
             {
@@ -87,6 +113,21 @@ public static class ClashProfileConverter
                 {
                     var h = new Dictionary<string, string>();
                     foreach (var (k, v) in headers) h[Str(k)] = Str(v);
+                    // Clash 常在 ws-opts.headers 下发这三类非秘密头；转换为内核统一策略。
+                    if (!p.ContainsKey("http-headers"))
+                    {
+                        var derived = new Dictionary<string, object?>();
+                        foreach (var (name, canonical) in new[]
+                        {
+                            ("User-Agent", "user_agent"), ("Origin", "origin"),
+                            ("Accept-Language", "accept_language")
+                        })
+                        {
+                            var entry = h.FirstOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
+                            if (entry.Value != null) derived[canonical] = entry.Value;
+                        }
+                        if (derived.Count > 0) proxy["http-headers"] = derived;
+                    }
                     wsOpts["headers"] = h;
                 }
                 proxy["ws-opts"] = wsOpts;
@@ -94,13 +135,160 @@ public static class ClashProfileConverter
             if (p.GetValueOrDefault("ech-opts") is Dictionary<object, object?> ech)
             {
                 var echOpts = new Dictionary<string, object?> { ["enable"] = Bool(ech.GetValueOrDefault("enable")) };
+                if (ech.GetValueOrDefault("mode") is { } echMode)
+                {
+                    var mode = Str(echMode).ToLowerInvariant();
+                    if (mode is not ("off" or "auto" or "strict"))
+                        throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid ECH mode"));
+                    echOpts["mode"] = mode;
+                }
                 if (ech.GetValueOrDefault("query-server-name") is { } qsn && Str(qsn) is { Length: > 0 } qsnv)
                     echOpts["query-server-name"] = qsnv;
                 proxy["ech-opts"] = echOpts;
             }
+            if (allowPrivateCapability && p.GetValueOrDefault("capability") is Dictionary<object, object?> capability)
+            {
+                var metadata = ConvertCapability(capability, Str(p.GetValueOrDefault("name")), out var secret);
+                proxy["capability"] = metadata;
+                if (secret != null) capabilitySecrets.Add(secret);
+            }
             result.Add(proxy);
         }
         return result;
+    }
+
+    private static Dictionary<string, object?> ConvertHttpHeaders(Dictionary<object, object?> source)
+    {
+        var result = new Dictionary<string, object?>();
+        foreach (var (key, canonical) in new[]
+        {
+            ("user_agent", "user_agent"), ("user-agent", "user_agent"), ("User-Agent", "user_agent"),
+            ("origin", "origin"), ("Origin", "origin"),
+            ("accept_language", "accept_language"), ("accept-language", "accept_language"),
+            ("Accept-Language", "accept_language")
+        })
+        {
+            if (source.TryGetValue(key, out var value)) result[canonical] = Str(value);
+        }
+        if (source.Keys.Any(key => !new[] { "user_agent", "user-agent", "User-Agent", "origin", "Origin",
+                "accept_language", "accept-language", "Accept-Language" }.Contains(Str(key))))
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Disallowed HTTP header policy"));
+        return result;
+    }
+
+    private static Dictionary<string, object?> ConvertHappyEyeballs(Dictionary<object, object?> source)
+    {
+        var result = new Dictionary<string, object?>();
+        foreach (var key in new[] { "resolution_delay_ms", "attempt_delay_ms", "minimum_attempt_delay_ms",
+                     "maximum_attempt_delay_ms", "first_address_family_count" })
+            if (source.TryGetValue(key, out var value)) result[key] = Int(value);
+        if (source.Keys.Any(key => !result.ContainsKey(Str(key))))
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid happy-eyeballs option"));
+        return result;
+    }
+
+    private static Dictionary<string, object?> ConvertCapability(
+        Dictionary<object, object?> source, string nodeName, out CapabilitySecretRecord? secret)
+    {
+        secret = null;
+        var mode = Str(source.GetValueOrDefault("mode")).ToLowerInvariant() switch
+        {
+            "" or "off" => "off",
+            "optional" => "optional",
+            "required" => "required",
+            _ => throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability mode")),
+        };
+        var header = Str(source.GetValueOrDefault("header"));
+        if (header.Length == 0) header = "X-Wxmuma-Capability";
+        if (header.Length > 64 || !header.All(b => b is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9'
+            || "!#$%&'*+-.^_`|~".Contains(b))
+            || new[] { "host", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version",
+                "sec-websocket-protocol", "content-length", "transfer-encoding" }
+                .Any(reserved => header.Equals(reserved, StringComparison.OrdinalIgnoreCase)))
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability header"));
+
+        var kid = Str(source.GetValueOrDefault("kid"));
+        if (kid.Length > 64 || kid.Any(c => c is '\r' or '\n' or '\0'))
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability kid"));
+        var ttl = CapabilityInt(source, "ttl_sec", "ttl", "max_ttl_sec", 300);
+        var skew = CapabilityInt(source, "skew_sec", "skew", "clock_skew_sec", 120);
+        if (ttl is < 1 or > 3600 || skew is < 0 or > 3600)
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability timing"));
+        var nodeId = CapabilityLong(source, "node_id", 0);
+        if (nodeId is < 0 or > uint.MaxValue)
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability node_id"));
+
+        var secretRef = Str(source.GetValueOrDefault("secret_ref"));
+        if (secretRef.Length == 0)
+            secretRef = "node-" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(nodeName)))[..32].ToLowerInvariant();
+        if (secretRef.Length > 128 || !secretRef.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':'))
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability secret_ref"));
+
+        var metadata = new Dictionary<string, object?>
+        {
+            ["mode"] = mode,
+            ["header"] = header,
+            ["kid"] = kid,
+            ["ttl_sec"] = ttl,
+            ["skew_sec"] = skew,
+            ["node_id"] = nodeId,
+            ["secret_ref"] = secretRef,
+        };
+        var encodedSecret = Str(source.GetValueOrDefault("secret"));
+        if (encodedSecret.Length == 0)
+        {
+            if (mode == "required")
+                throw new PanelException(new PanelError(PanelErrorCategory.Server, "Missing required capability secret"));
+            return metadata;
+        }
+
+        string base64;
+        try
+        {
+            base64 = encodedSecret.Replace('-', '+').Replace('_', '/');
+            base64 = base64.PadRight((base64.Length + 3) / 4 * 4, '=');
+            if (Convert.FromBase64String(base64).Length != 32) throw new FormatException();
+        }
+        catch (FormatException)
+        {
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability secret"));
+        }
+        if (mode != "off")
+            secret = new CapabilitySecretRecord { SecretRef = secretRef, Kid = kid, Secret = encodedSecret };
+        return metadata;
+    }
+
+    private static int CapabilityInt(
+        Dictionary<object, object?> source, string name, int defaultValue)
+    {
+        if (!source.TryGetValue(name, out var value)) return defaultValue;
+        if (value is int i) return i;
+        if (int.TryParse(Str(value), out var parsed)) return parsed;
+        throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability integer"));
+    }
+
+    private static long CapabilityLong(
+        Dictionary<object, object?> source, string name, long defaultValue)
+    {
+        if (!source.TryGetValue(name, out var value)) return defaultValue;
+        if (value is long l) return l;
+        if (value is int i) return i;
+        if (long.TryParse(Str(value), out var parsed)) return parsed;
+        throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability integer"));
+    }
+
+    private static int CapabilityInt(
+        Dictionary<object, object?> source, string preferred, string alias1,
+        string alias2, int defaultValue)
+    {
+        foreach (var key in new[] { preferred, alias1, alias2 })
+        {
+            if (!source.TryGetValue(key, out var value)) continue;
+            if (value is int i) return i;
+            if (int.TryParse(Str(value), out var parsed)) return parsed;
+            throw new PanelException(new PanelError(PanelErrorCategory.Server, "Invalid capability integer"));
+        }
+        return defaultValue;
     }
 
     private static List<Dictionary<string, object?>> ConvertGroups(Dictionary<object, object?> root, HashSet<string> proxyNames)

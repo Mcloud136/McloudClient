@@ -8,10 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
 
 /// 统一读写对象，避免为 TLS 与明文各写一份。
@@ -123,19 +120,20 @@ async fn request_once(
     for (name, value) in headers {
         validate_header(name, value)?;
     }
-    let stream = TcpStream::connect((host.as_str(), port))
-        .await
-        .with_context(|| format!("connect {host}:{port}"))?;
+    let connected =
+        crate::network::connect_tcp(&host, port, crate::network::HappyEyeballsConfig::default())
+            .await
+            .with_context(|| format!("connect {host}:{port}"))?;
 
     let mut connection: Box<dyn AsyncReadWrite> = match scheme {
-        "http" => Box::new(stream),
+        "http" => Box::new(connected.stream),
         "https" => {
             let connector = tls_connector()?;
             let server_name = ServerName::try_from(host.clone())
                 .map_err(|_| anyhow::anyhow!("invalid TLS server name {host}"))?;
             Box::new(
                 connector
-                    .connect(server_name, stream)
+                    .connect(server_name, connected.stream)
                     .await
                     .context("TLS connect")?,
             )
@@ -144,8 +142,9 @@ async fn request_once(
     };
 
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: client-sidecar/0.2\r\n\
-         Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: McloudClient/{}\r\n\
+         Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        env!("CARGO_PKG_VERSION"),
     );
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));

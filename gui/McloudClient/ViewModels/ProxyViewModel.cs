@@ -102,16 +102,22 @@ public partial class ProxyViewModel : ObservableObject
             Status = $"内核已连接 | 规则 {mv.Rules} | 运行 {mv.UptimeS}s";
             Metrics = $"活跃 {mv.Active} | 总 {mv.Total} | ↑ {Fmt(mv.BytesUp)} ↓ {Fmt(mv.BytesDown)}";
 
-            var ech = metrics.TryGetProperty("ech_status", out var e) ? e.GetString() : "unknown";
+            var snapshot = nodes.Deserialize<NodesSnapshot>()!;
+            var echStates = snapshot.Nodes.Where(n => n.EchStatus != null)
+                .Select(n => n.EchStatus!).Distinct().ToList();
+            var ech = echStates.Count == 1 ? echStates[0] : echStates.Count > 1 ? "mixed" : "unknown";
             (EchStatus, EchBrush) = ech switch
             {
                 "accepted" => ("ECH 已启用 · SNI 加密", "Green"),
                 "rejected" => ("ECH 被拒绝 · SNI 明文", "Red"),
-                "not_offered" => ("ECH 未启用 · SNI 明文", "Orange"),
+                "not_offered" => ("ECH 未协商", "Orange"),
+                "grease" or "offered" => ("ECH 未确认", "Orange"),
+                "degraded" => ("ECH 已降级 · SNI 明文", "Orange"),
+                "fetch_failed" => ("ECH 配置获取失败", "Red"),
+                "no_config" => ("ECH 无可用配置", "Red"),
+                "mixed" => ("ECH 多节点状态不同", "Orange"),
                 _ => ("ECH 未检测", "Gray"),
             };
-
-            var snapshot = nodes.Deserialize<NodesSnapshot>()!;
             Groups.Clear();
             foreach (var g in snapshot.Groups) Groups.Add(g);
             Nodes.Clear();

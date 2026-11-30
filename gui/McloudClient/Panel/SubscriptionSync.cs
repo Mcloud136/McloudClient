@@ -54,7 +54,8 @@ public sealed class SubscriptionSync : IDisposable
                 ? values.FirstOrDefault() : null);
 
             // 3. YAML → 内核 profile JSON
-            var conversion = await ClashProfileConverter.ConvertAsync(yaml, RulesDir, ct);
+            var conversion = await ClashProfileConverter.ConvertAsync(
+                yaml, RulesDir, allowPrivateCapability: true, ct);
 
             // 3.5 用户测速地址优先于订阅自带 url（设置页可改）
             var profileNode = System.Text.Json.Nodes.JsonNode.Parse(conversion.ProfileJson)
@@ -67,6 +68,10 @@ public sealed class SubscriptionSync : IDisposable
                 "{\"profile\":" + profileNode.ToJsonString() + "}", ct);
             var version = applyResult.GetProperty("version").GetInt32();
 
+            // 4.5 秘密走独立 IPC，仅驻留内核内存；落盘只走 DPAPI/Credential Manager。
+            await InjectCapabilitySecretsAsync(_ipc, conversion.CapabilitySecrets, ct);
+            SecretStore.SaveCapabilitySecrets(conversion.CapabilitySecrets);
+
             return new SubscriptionSyncResult
             {
                 ProxyCount = conversion.ProxyCount,
@@ -78,6 +83,19 @@ public sealed class SubscriptionSync : IDisposable
             };
         }
         finally { _syncLock.Release(); }
+    }
+
+    /// <summary>通过独立 IPC 原子替换内核 capability 秘密快照；空列表清除旧秘密。</summary>
+    internal static async Task<JsonElement> InjectCapabilitySecretsAsync(
+        IpcClient ipc, IEnumerable<CapabilitySecretRecord> secrets, CancellationToken ct = default)
+    {
+        var payload = secrets.Select(secret => new
+        {
+            secret_ref = secret.SecretRef,
+            kid = secret.Kid,
+            secret = secret.Secret,
+        }).ToArray();
+        return await ipc.RequestAsync("inject_capability_secrets", new { secrets = payload }, ct);
     }
 
     /// <summary>解析 subscription-userinfo: upload=N; download=N; total=N; expire=N。</summary>

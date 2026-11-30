@@ -3,7 +3,7 @@
 //! 内核、sidecar 与未来的 GUI 共用这些定义，避免方法字符串散落在各处。
 //! 帧格式与版本协商仍由 [`crate::protocol`] 负责。
 
-use std::net::IpAddr;
+use std::{collections::BTreeMap, net::IpAddr};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ pub const METHOD_LOG_TAIL: &str = "log_tail";
 pub const METHOD_DIAGNOSTICS: &str = "diagnostics";
 pub const METHOD_GET_RULES: &str = "get_rules";
 pub const METHOD_APPLY_PROFILE: &str = "apply_profile";
+pub const METHOD_INJECT_CAPABILITY_SECRETS: &str = "inject_capability_secrets";
 
 /// 本轮已实现并可实机验证的方法。
 pub const IMPLEMENTED_METHODS: &[&str] = &[
@@ -32,6 +33,7 @@ pub const IMPLEMENTED_METHODS: &[&str] = &[
     METHOD_DIAGNOSTICS,
     METHOD_GET_RULES,
     METHOD_APPLY_PROFILE,
+    METHOD_INJECT_CAPABILITY_SECRETS,
 ];
 
 /// 契约已定义、尚未实现的方法（当前为空）。
@@ -60,7 +62,7 @@ fn default_probe_timeout() -> u64 {
 /// 内核内部状态快照。
 ///
 /// 进程 RSS / CPU 由控制面在本地采样，不经 IPC；订阅 URL 与 token 不出现在任何字段中。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Metrics {
     pub uptime_s: u64,
     pub rules: usize,
@@ -74,6 +76,10 @@ pub struct Metrics {
     pub bytes_down: u64,
     /// `file` 或 `url`，仅类别，绝不回显地址。
     pub source_kind: String,
+    /// 按稳定内部节点 ID 暴露的 ECH 状态；不含域名。
+    pub node_ech_status: BTreeMap<String, String>,
+    /// DNS/TCP/TLS/WS/VLESS/首包分段环形与聚合指标。
+    pub connection_metrics: crate::metrics::ConnectionMetricsSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -127,6 +133,8 @@ pub enum GroupMode {
 /// **脱敏边界**：只暴露节点名，绝不回显 `server` / `port` / UUID / 加密串 / 订阅链接。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NodeView {
+    /// 稳定内部 ID；由服务地址单向计算，不包含域名。
+    pub node_id: u64,
     pub name: String,
     /// 经代理的健康检查耗时（毫秒）；`None` 为未知或最近一次失败。
     pub health_ms: Option<u32>,
@@ -136,6 +144,9 @@ pub struct NodeView {
     pub tcp_ok: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tcp_error: Option<String>,
+    /// 按节点独立记录的最终 ECH 状态。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ech_status: Option<crate::ech::EchState>,
 }
 
 /// 策略组视图。
@@ -223,6 +234,18 @@ pub struct RulesView {
     pub version: u64,
 }
 
+/// `inject_capability_secrets` 请求。秘密项不实现 `Debug` / `Serialize`。
+#[derive(Deserialize)]
+pub struct InjectCapabilitySecretsParams {
+    pub secrets: Vec<crate::capability::CapabilitySecretInput>,
+}
+
+/// `inject_capability_secrets` 响应；只返回数量，不回显引用、kid 或秘密。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InjectCapabilitySecretsResult {
+    pub count: usize,
+}
+
 /// 仅允许回环目标，防止 IPC 被用作任意内网探测。
 ///
 /// 要求严格的 `host:port`；host 必须是 `localhost` 或能解析为 loopback 的 IP 字面量，
@@ -287,6 +310,8 @@ mod tests {
             bytes_up: 128,
             bytes_down: 1_048_576,
             source_kind: "file".to_owned(),
+            node_ech_status: BTreeMap::new(),
+            connection_metrics: crate::metrics::ConnectionMetricsSnapshot::default(),
         };
         let value = serde_json::to_string(&metrics).expect("encode");
         assert_eq!(
@@ -300,7 +325,7 @@ mod tests {
         for method in PLANNED_METHODS {
             assert!(!IMPLEMENTED_METHODS.contains(method));
         }
-        assert_eq!(IMPLEMENTED_METHODS.len(), 11);
+        assert_eq!(IMPLEMENTED_METHODS.len(), 12);
     }
 
     #[test]
@@ -314,11 +339,13 @@ mod tests {
                 members: vec!["node-a".to_owned(), "node-b".to_owned()],
             }],
             nodes: vec![NodeView {
+                node_id: 1,
                 name: "node-a".to_owned(),
                 health_ms: Some(120),
                 tcp_rtt_ms: Some(0.42),
                 tcp_ok: Some(true),
                 tcp_error: None,
+                ech_status: None,
             }],
         };
         let encoded = serde_json::to_string(&snapshot).expect("encode");
