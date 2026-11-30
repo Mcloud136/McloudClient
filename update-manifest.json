@@ -1,6 +1,6 @@
 {
-  "sha256": "7c8352da6decce1f3e2d3d719c2d081482a455c57d5ea1bb4f666f95c9bda6e6",
-  "signature": "5ee4843a8252a7a8b4b933c6096b17b7a3bc81eac244089a52439075c7c5966102f318c410019d2019f652754c58bf5f5ef31e17b65c4eb4c8685a069f51460e",
-  "url": "https://gitee.com/wxbns/mcloud-client/releases/download/v0.3.0/McloudClient-Setup-0.3.0.exe",
-  "version": "0.3.0"
+  "sha256": "d3c01dc10733125e0bf091a1fe4446776a0c510500b3a0fbad9d8208a36ac4ff",
+  "signature": "ae34dcfdac9b5e32a6d251050e18ef53460be04407b847b218e2dbed5b6ca4938468adac5ae1404b7471f2e59be27d592c8ffceb12007e83a283893ed200660c",
+  "url": "https://gitee.com/wxbns/mcloud-client/releases/download/v0.3.1/McloudClient-Setup-0.3.1.exe",
+  "version": "0.3.1"
 }

@@ -1,6 +1,6 @@
 {
-  "sha256": "7c8352da6decce1f3e2d3d719c2d081482a455c57d5ea1bb4f666f95c9bda6e6",
-  "signature": "5cd98393c892a044368deae4afe9f83f45ce1509df2f8c52b03f22e4e59432cb5f9f09b2b7636da2bc38eef15f01c763b4127e3cb70dd6f9228d4cc4abd26000",
-  "url": "https://github.com/Mcloud136/McloudClient/releases/download/v0.3.0/McloudClient-Setup-0.3.0.exe",
-  "version": "0.3.0"
+  "sha256": "d3c01dc10733125e0bf091a1fe4446776a0c510500b3a0fbad9d8208a36ac4ff",
+  "signature": "adc7365b6d8f66e261c0dfbf495e617110fd99a26a27dfb097311b33ace13e09370924b2170eefd8d7fbe08bbb6055756463c459a872c3586840a2d03a515c00",
+  "url": "https://github.com/Mcloud136/McloudClient/releases/download/v0.3.1/McloudClient-Setup-0.3.1.exe",
+  "version": "0.3.1"
 }
