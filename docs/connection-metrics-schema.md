@@ -44,3 +44,18 @@ first_payload_byte
 - 开发/测试环境全量采样。
 - 生产环境按比例采样失败与尾延迟，避免指标基数爆炸。
 - 原始连接日志默认关闭，需通过明确配置启用并脱敏。
+
+## 一周基线采集
+
+在已登录并运行 `client-core` 的 Windows 机器上执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File scripts/collect-connection-metrics.ps1 `
+  -PipeName mcloud-client `
+  -OutputPath "$env:USERPROFILE\mcloud-connection-metrics.jsonl" `
+  -IntervalSeconds 60 `
+  -DurationDays 7
+```
+
+输出为 UTF-8 JSONL，每行包含 UTC 时间戳与 `connection_metrics` 快照；脚本断线自动重连，不读取或输出 capability secret。采集应按移动/联通/电信、4G/5G/Wi-Fi、IPv4/IPv6 分组，并在报告中注明样本数量与缺失区间。
