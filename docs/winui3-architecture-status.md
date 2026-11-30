@@ -2,7 +2,7 @@
 
 > 本文件是推翻重做后 **WinUI 3 + C# .NET 10** 新架构的唯一现状事实源。
 > 旧 egui / windows-reactor / sidecar 架构已废弃，相关历史文档仅作存档（见 §6）。
-> 更新：2026-11-15（G2d 验收 + 旧架构清理）。
+> 更新：2026-11-30（0.3.1 双渠道发布、capability/ECH/Happy Eyeballs 接入）。
 
 ## 1. 架构总览
 
@@ -87,10 +87,10 @@ G 系列对应总体设计 C1/C2 的功能实现。**C2 收尾四项已完成并
 
 自动更新依赖：公钥 `Core/update-public-key.hex` 编译期嵌入；私钥 DPAPI 存
 `D:\wxmuma\_secrets\mcloud-update\`（永不入库）；Ed25519 用 Dexcompiler.Ed25519（纯托管）。
-**发布前待办（C3）**：新架构安装器重建打出正式包 → 真实私钥签名 manifest → 推 Gitee + GitHub
-双渠道。渠道可达性已实测：Gitee 仓库可达（HTTP 200，0.6s），仅 manifest 尚未推送（404）；
-GitHub raw 本机超时。故 C3 推送 Gitee 后本机即可实机验证完整更新链路。
-当前线上 manifest 仍 v0.1.1，自动更新逻辑已由 3 个端到端集成测试覆盖（本地 HTTP + 测试密钥签名）。
+**C3 发布状态（2026-11-30）**：新架构 NSIS 安装器已重建，`0.3.1` 已在 GitHub/Gitee
+双渠道发布，签名 manifest、安装包 SHA-256 与真实 C# 更新器验签已验证。`0.3.0` 因
+WebSocket Request URI 热修被 `0.3.1` 替代。OV/EV Authenticode 签名仍未完成。
+当前线上 manifest 为 `0.3.1`；更新检查仍由账户页手动触发，生产采用率需持续观察。
 
 后续里程碑（见 `client-design-plan.md` §9）：
 
@@ -108,5 +108,5 @@ GitHub raw 本机超时。故 C3 推送 Gitee 后本机即可实机验证完整�
 `archive/c1-gui-tun-prestudy.md`、`archive/freeze-0.1.1.md`、`archive/client-handoff-thinking.md`、
 `archive/benchmark-results/2026-11-12-sidecar-s0-s4.md`。
 旧安装脚本（build-installer.sh / installer.nsi / install-service.sh，引用已不存在的
-client-gui/client-sidecar）已删除，新架构安装器待 C3 重建。
-当前架构以本文件与 `g2-panel-integration-plan.md` 头部状态单为准。
+client-gui/client-sidecar）已删除；新架构安装器已由 `scripts/build-installer.ps1` 与
+`scripts/installer.nsi` 重建。当前架构以本文件与 `g2-panel-integration-plan.md` 头部状态单为准。
